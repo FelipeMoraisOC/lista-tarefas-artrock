@@ -12,6 +12,7 @@ import { bust, createTask, updateTask, deleteTask } from '../../renderer/js/stor
 import { openTaskDetail } from '../../renderer/js/views/modals.js';
 import { seedWorld, signInAs, makeTask, makeSubtask, USERS } from '../helpers/world.js';
 import { mountAppShell, $, $$, click, choose, text, modal, lastToast } from '../helpers/dom.js';
+import { localDayISO } from '../../renderer/js/utils.js';
 
 const me = USERS.dev;
 const START = new Date('2026-09-26T12:00:00Z');
@@ -248,6 +249,74 @@ describe('Timer — arrastar', () => {
   });
 });
 
+describe('Timer — registro de horas por dia', () => {
+  const daySec = (id, day) => Math.round((__doc('tasks', id).dailyHours?.[day] ?? 0) * 3600);
+
+  it('pausar grava o tempo no dia local, sem apagar os outros dias', async () => {
+    const today = localDayISO(START);
+    await startWith([makeTask({ id: 'A', status: 'Em Andamento', hoursInvested: 1, dailyHours: { '2026-09-20': 1 } })]);
+    toggle();
+    await flush(10_000);
+    toggle();
+    await flush(300);
+    expect(daySec('A', today)).toBe(10);
+    expect(__doc('tasks', 'A').dailyHours['2026-09-20']).toBe(1);
+  });
+
+  it('trechos seguidos no mesmo dia se somam', async () => {
+    await startWith();
+    toggle(); await flush(10_000); toggle(); await flush(300);
+    toggle(); await flush(20_000); toggle(); await flush(300);
+    expect(daySec('A', localDayISO(START))).toBe(30);
+  });
+
+  it('um trecho que passa da meia-noite é dividido entre os dois dias', async () => {
+    vi.setSystemTime(new Date(2026, 8, 26, 23, 59, 50));
+    await startWith();
+    toggle();
+    await flush(20_000);
+    toggle();
+    await flush(300);
+    expect(daySec('A', '2026-09-26')).toBe(10);
+    expect(daySec('A', '2026-09-27')).toBe(10);
+  });
+
+  it('+5 min pelo menu entram no dia de hoje', async () => {
+    await startWith();
+    rightClick('B');
+    click($$('.tt-menu .tt-menu-item').find(b => b.dataset.add === '5'));
+    await flush(0);
+    expect(daySec('B', localDayISO(START))).toBe(300);
+  });
+
+  it('app fechado com o timer rodando: o tempo vai para o dia do último registro, não para o da reabertura', async () => {
+    vi.setSystemTime(new Date(2026, 8, 26, 23, 59, 0));
+    await startWith();
+    toggle();
+    await flush(31_000);
+    teardownTaskTimer();
+    vi.setSystemTime(Date.now() + 3 * 60 * 60 * 1000);   // reabre no dia seguinte
+    await initTaskTimer(me, {});
+    await flush(300);
+    expect(daySec('A', '2026-09-26')).toBe(31);
+    expect(daySec('A', '2026-09-27')).toBe(0);
+  });
+
+  it('gravação reenviada (sem internet) não soma o dia em dobro', async () => {
+    await startWith();
+    toggle();
+    await flush(20_000);
+    __setOffline(true);
+    toggle();
+    await flush(300);
+    teardownTaskTimer();
+    __setOffline(false);
+    await initTaskTimer(me, {});                // reenvia a gravação pendente
+    await flush(300);
+    expect(daySec('A', localDayISO(START))).toBe(20);
+  });
+});
+
 describe('Timer — teclado', () => {
   it('Enter numa tarefa da lista abre o detalhe', async () => {
     await startWith();
@@ -475,6 +544,20 @@ describe('Timer — integração com o detalhe da tarefa', () => {
   async function openDetail(id) {
     await openTaskDetail(__doc('tasks', id), vi.fn());
   }
+
+  it('salvar o detalhe não apaga os dias que o timer registrou com o detalhe aberto', async () => {
+    await startWith([makeTask({ id: 'A', name: 'Tarefa A', status: 'Em Andamento', hoursInvested: 1,
+      dailyHours: { '2026-09-20': 1 } })]);
+    await openDetail('A');                       // cópia aberta só com o dia 20/09
+    rightClick('A');
+    click($$('.tt-menu .tt-menu-item').find(b => b.dataset.add === '10'));
+    await flush(0);
+    choose($('#dd-priority'), 'Alta');
+    click($('#dd-save'));
+    await flush(300);
+    expect(Math.round(__doc('tasks', 'A').dailyHours[localDayISO(START)] * 3600)).toBe(600);
+    expect(__doc('tasks', 'A').priority).toBe('Alta');
+  });
 
   it('o detalhe da tarefa ativa mostra as horas ao vivo', async () => {
     await startWith();

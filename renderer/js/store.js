@@ -173,6 +173,27 @@ export async function updateUser(uid, updates) {
   return { ...snap.data(), ...merged, id: uid };
 }
 
+// ── Dashboard Equipe — preferências na conta ──────────────
+// Ficam no próprio usuário (users/{uid}.teamDashboard): acompanham o admin em
+// qualquer computador. As regras do Firestore já deixam o Admin editar `users`.
+
+const TEAM_DASH_DEFAULTS = { defaultDays: 14, customCharts: [], presets: [] };
+
+export async function getTeamDashboardPrefs() {
+  const user = await getCurrentUser();
+  return { ...TEAM_DASH_DEFAULTS, ...(user?.teamDashboard ?? {}) };
+}
+
+// patch: { defaultDays?, customCharts?, presets? } — grava só esses campos.
+export async function saveTeamDashboardPrefs(patch) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Sem sessão: entre novamente para salvar.');
+  const fields = Object.fromEntries(Object.entries(patch).map(([k, v]) => [`teamDashboard.${k}`, v]));
+  await updateDoc(doc(db, 'users', uid), fields);
+  bust('users');
+  bust('_currentUser');
+}
+
 // ── Controle de acesso por setor ──────────────────────────
 // IDs fixos, iguais aos usados em firestore.rules — manter os dois em sincronia.
 

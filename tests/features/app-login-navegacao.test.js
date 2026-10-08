@@ -133,10 +133,28 @@ describe('App — navegação e acesso', () => {
     await bootApp({ signedInAs: 'u-dev' });
     expect(visible('#nav-admin')).toBe(false);
     expect(visible('#nav-users')).toBe(false);
+    expect(visible('#nav-team')).toBe(false);
     await goTo('admin');
     expect(text($('#main-content .empty-title'))).toBe('Acesso restrito');
     await goTo('users');
     expect(text($('#main-content .empty-title'))).toBe('Acesso restrito');
+    await goTo('team');
+    expect(text($('#main-content .empty-title'))).toBe('Acesso restrito');
+  });
+
+  it('Gestão também não acessa a Dashboard Equipe (é só do setor Admin)', async () => {
+    await bootApp({ signedInAs: 'u-gestao' });
+    expect(visible('#nav-team')).toBe(false);
+    await goTo('team');
+    expect(text($('#main-content .empty-title'))).toBe('Acesso restrito');
+  });
+
+  it('Admin vê e acessa a Dashboard Equipe', async () => {
+    await bootApp({ signedInAs: 'u-admin' });
+    expect(visible('#nav-team')).toBe(true);
+    await goTo('team');
+    expect(text($('#page-title'))).toBe('Dashboard Equipe');
+    expect($('#main-content .td-toolbar')).not.toBeNull();
   });
 
   it('Admin vê e acessa a Administração', async () => {
@@ -151,7 +169,7 @@ describe('App — navegação e acesso', () => {
     await bootApp({ signedInAs: 'u-admin' });
     const expected = {
       dashboard: true, tasks: true, delegated: true,
-      backlog: false, settings: false, admin: false, users: false,
+      backlog: false, settings: false, admin: false, users: false, team: false,
     };
     for (const [page, shown] of Object.entries(expected)) {
       await goTo(page);

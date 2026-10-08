@@ -4,6 +4,31 @@ Histórico de novidades e melhorias do aplicativo.
 
 ---
 
+## [2.0.0] — 2026-10-08
+
+### Novidades
+
+- **Dashboard Equipe (para o setor Admin)** — Nova opção no menu que mostra para onde vai o tempo da equipe: horas por dia de cada setor, horas por setor, por tipo de atividade, por pessoa, as categorias que mais consomem tempo e as categorias de um setor dia a dia. No topo ficam os totais do período: horas, média por dia útil, pessoas com horas registradas e tarefas concluídas.
+- **Período para todos os gráficos** — No alto da Dashboard Equipe você escolhe "últimos X dias" ou "de uma data até outra" e clica em Aplicar. "Resetar filtros" volta ao período padrão.
+- **Filtro de cada gráfico** — Cada gráfico tem o botão Filtros, que abre um painel com período próprio, setores, pessoas, tipos de atividade, categorias e status. O filtro vale só para aquele gráfico. Ao aplicar o período geral, todos os gráficos passam a usar esse período, mas continuam com os outros filtros que você escolheu.
+- **Seus próprios gráficos** — Em "Gráficos personalizados" você monta quantos gráficos quiser, de pizza ou de barras: escolhe o que contar (horas ou número de tarefas) e como agrupar (setor, pessoa, categoria, status…). Cada um pode ser editado, duplicado ou excluído.
+- **Presets** — "Salvar preset" guarda, com um nome, o período, os filtros e os gráficos personalizados do jeito que estão, para você voltar a eles depois pelo botão Presets.
+- **Exportar em PDF ou Excel** — Exporte todos os gráficos ou só os escolhidos. No PDF vai a imagem de cada gráfico; no Excel, uma aba por gráfico com os números e a imagem.
+- **Período padrão nas Configurações** — Quem é do setor Admin escolhe em Configurações o "PRESET Dashboard Equipe": últimos 7, 14 ou 30 dias.
+- **A tela fica como você deixou** — Ao voltar para a Dashboard Equipe, ou abrir o aplicativo de novo, os filtros continuam como estavam. Gráficos personalizados e presets ficam guardados na sua conta e aparecem em qualquer computador.
+
+### Melhorias
+
+- **Horas registradas por dia** — O timer agora anota em que dia cada parte do tempo foi feita, até quando a contagem passa da meia-noite. Para o tempo registrado antes desta versão, ou digitado à mão, as horas são divididas igualmente entre o início e a conclusão da tarefa.
+- **Tipos de atividade do seu setor em destaque** — Ao criar uma tarefa ou mudar o tipo de atividade nos detalhes, os tipos do seu setor aparecem em negrito na lista. Os tipos comuns a todos os setores continuam em letra normal.
+- **"Nova Tarefa" em Tarefas Delegadas** — O botão "Nova Tarefa" do topo agora também aparece na tela de Tarefas Delegadas.
+
+### Correções
+
+- **Salvar a tarefa com o timer rodando** — Salvar os detalhes de uma tarefa enquanto o timer contava tempo nela podia apagar o registro de horas de cada dia. Corrigido.
+
+---
+
 ## [1.1.2] — 2026-09-28
 
 ### Melhorias

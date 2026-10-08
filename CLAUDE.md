@@ -16,6 +16,7 @@ Interface 100% em **português (pt-BR)**.
 | Bundler | Vite 8 |
 | Backend | Firebase (Firestore + Authentication) |
 | Charts | Chart.js 4.4 (CDN) |
+| Exportar | jsPDF + ExcelJS (npm, carregados sob demanda) |
 | Markdown | marked 9.1 (CDN) + EasyMDE 2.18 (CDN) |
 | Build/Dist | electron-builder (NSIS para Windows) |
 | Auto-update | electron-updater + GitHub Releases |
@@ -52,17 +53,23 @@ lista-tarefas-artrock/
         ├── auth.js            # Firebase Auth (login, logout, onAuthChange, resetPassword)
         ├── firebase.js        # Firebase init, exports db e auth, offline persistence
         ├── store.js           # Camada de dados: CRUD Firestore, cache, funções admin
-        ├── utils.js           # showToast, generateId, formatDate, isOverdue, todayISO
+        ├── utils.js           # showToast, generateId, formatDate, isOverdue, todayISO, localDayISO
+        ├── team-hours.js      # Dashboard Equipe: horas por tarefa × dia, filtros, agregação, indicadores (puro)
+        ├── team-charts.js     # Dashboard Equipe: definições dos gráficos (padrão e personalizados) → modelo
+        ├── team-dashboard-state.js # Dashboard Equipe: filtro macro × filtro de cada gráfico, localStorage (puro)
         ├── views/
         │   ├── dashboard.js   # Stats, listas em andamento/prazos, gráficos pie+bar
         │   ├── tasks.js       # Minhas Tarefas: grid, tabs de status, busca, ordenação
         │   ├── delegated.js   # Tarefas Delegadas: filtro lateral + grid
         │   ├── admin.js       # Admin: CRUD tipos de atividade + categorias
         │   ├── users.js       # Admin: gestão de usuários (criar/editar)
-        │   ├── settings.js    # Configurações: perfil, ativar/desativar timer, recarregar, sair
+        │   ├── settings.js    # Configurações: perfil, timer, PRESET Dashboard Equipe (admin), recarregar, sair
+        │   ├── team-dashboard.js # Dashboard Equipe (admin): período geral, indicadores, gráficos, presets
+        │   ├── team-export.js # Exportar a Dashboard Equipe em PDF (jsPDF) e Excel (ExcelJS)
         │   └── modals.js      # Modais: criar tarefa, detalhe da tarefa, confirmação
         └── components/
-            ├── chart.js       # Wrappers Chart.js (pie e bar)
+            ├── chart.js       # Wrappers Chart.js (pie e bar) + renderChartModel (Dashboard Equipe)
+            ├── popover.js     # Painel suspenso (um por vez, Esc/clique fora fecham, Tab preso)
             ├── markdown.js    # Wrapper marked.js
             ├── editor.js      # Wrapper EasyMDE
             ├── searchable-select.js  # Dropdown com busca
@@ -92,9 +99,12 @@ lista-tarefas-artrock/
 id, type ("task"|"subtask"), parentId, status ("Para Fazer"|"Em Andamento"|"Concluido"),
 name, description (Markdown), activityTypeId, categoryId, requesterId, responsibleId,
 deadline, priority ("Alta"|"Media"|"Baixa"), startDate, endDate, completionPercent (0-100),
-hoursInvested, createdById, createdAt, updatedAt, checklist [{id, text, done}],
-comments [{id, userId, text, createdAt, isSystem?}]
+hoursInvested, dailyHours {"AAAA-MM-DD": horas}, createdById, createdAt, updatedAt,
+checklist [{id, text, done}], comments [{id, userId, text, createdAt, isSystem?}]
 ```
+
+- `dailyHours`: registro diário gravado **só pelo timer** (dia local, valor absoluto do dia, via caminho `dailyHours.<dia>`). O detalhe da tarefa não envia esse campo. Horas sem registro (antigas/digitadas) são divididas entre início e conclusão em `team-hours.js`.
+- Usuário (`users/{uid}`) pode ter `teamDashboard: { defaultDays: 7|14|30, customCharts: [...], presets: [{id, name, savedAt, state, customCharts}] }` — preferências da Dashboard Equipe (só admins usam; as regras já permitem admin escrever em `users`).
 
 ### Setores
 
@@ -112,7 +122,7 @@ comments [{id, userId, text, createdAt, isSystem?}]
 - `isAdmin(user)`: verifica se `sectorIds` contém `s4` (Admin)
 - `isManager(user)`: verifica se `sectorIds` contém `s4` (Admin) ou `s5` (Gestão) — acesso total às tarefas
 - Os IDs `s4`/`s5` são fixos em `store.js` **e** em `firestore.rules` — manter os dois em sincronia
-- Rotas `admin` e `users`: restritas a admins (verificado em `navigate()` no app.js)
+- Rotas `admin`, `users` e `team` (Dashboard Equipe): restritas a admins (verificado em `navigate()` no app.js)
 - Tipos de atividade e categorias filtrados pelos setores do usuário logado
 
 ---
@@ -132,7 +142,8 @@ comments [{id, userId, text, createdAt, isSystem?}]
 11. **Auto-update** — Verifica GitHub Releases, download silencioso, dialog para reiniciar
 12. **Backlog** — Setores → tipos de atividade → tabela de tarefas; criação com setor e sem responsável
 13. **Timer (menu lateral)** — Tarefas "Em Andamento" do usuário; a do topo conta tempo. Arrastar reordena/troca a ativa, arrastar acima da lista conclui (com Desfazer), botão direito adiciona 5/10/15/30 min. Pode ser desativado nas Configurações (preferência por usuário no localStorage)
-14. **Configurações** — Aberta pelo usuário no topo do menu: perfil, timer on/off, recarregar a aplicação e sair da conta
+14. **Configurações** — Aberta pelo usuário no topo do menu: perfil, timer on/off, PRESET Dashboard Equipe (admin: 7/14/30 dias), recarregar a aplicação e sair da conta
+15. **Dashboard Equipe (admin)** — Para onde vai o tempo da equipe. Filtro macro de período (últimos N dias ou de–até) com Aplicar/Resetar; indicadores; 6 gráficos padrão (dia×setor, setor, tipo, categoria×dia de um setor, pessoa, ranking de categorias); gráficos personalizados (pizza/barras: criar, editar, duplicar, excluir); presets nomeados; exportar PDF/Excel. Cada gráfico tem filtro próprio (painel suspenso) que só afeta ele; aplicar/resetar o macro troca **só o período** de todos. Estado de trabalho no localStorage (`artrock:team-dash:<uid>`); gráficos personalizados, presets e PRESET padrão na conta (`users/{uid}.teamDashboard`)
 
 ---
 

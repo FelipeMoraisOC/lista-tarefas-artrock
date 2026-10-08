@@ -4,10 +4,10 @@ import { responsibleOf, formatHours } from '../utils.js';
 
 // Paleta categórica validada (skill dataviz, ordem fixa: vizinhas com ΔE >= 9 para
 // daltonismo e >= 19 para visão normal). A 1ª não é vermelho: vermelho no app é alerta.
-const PALETTE = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#4a3aa7', '#e34948'];
+export const PALETTE = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#4a3aa7', '#e34948'];
 const MAX_SLICES  = 8;              // 7 categorias com cor própria + "Outras"
 const OTHER       = '__other';
-const OTHER_COLOR = '#9A9A9A';
+export const OTHER_COLOR = '#9A9A9A';
 const EMPTY_COLOR = '#E0E0E0';
 const SURFACE     = '#FFFFFF';      // fundo do card: separa fatias e segmentos
 const TEXT_2      = '#4A4A4A';      // mesmos valores de --text-2 / --text-muted (style.css)
@@ -153,3 +153,88 @@ export function renderBar(canvas, tasks, categories, userId) {
     },
   });
 }
+
+// ── Modelo genérico (Dashboard Equipe) ────────────────────
+// model: { kind: 'pie'|'bar', unit: 'hours'|'tasks', labels, colors (pizza),
+//          series: [{ label, data, color }], stacked, horizontal }
+
+const formatTasks = v => `${v} tarefa${v === 1 ? '' : 's'}`;
+
+export function renderChartModel(canvas, model) {
+  if (!canvas || !window.Chart) return;
+  destroy(canvas);
+
+  const fmt   = model.unit === 'tasks' ? formatTasks : formatHours;
+  const empty = !model.series.some(s => s.data.some(v => v > 0));
+
+  if (model.kind === 'pie') {
+    const labels = empty ? ['Sem dados'] : model.labels;
+    const data   = empty ? [1] : model.series[0].data;
+    const colors = empty ? [EMPTY_COLOR] : model.colors;
+    canvas._ci = new Chart(canvas, {
+      type: 'doughnut',
+      data: { labels, datasets: [{ data, backgroundColor: colors, borderWidth: 2, borderColor: SURFACE, hoverOffset: 6 }] },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        cutout: '62%',
+        plugins: {
+          legend: {
+            position: 'bottom',
+            labels: {
+              font: FONT, color: TEXT_2, padding: 12, usePointStyle: true, pointStyleWidth: 10,
+              generateLabels: chart => chart.data.labels.map((label, i) => ({
+                text: empty ? label : `${label} — ${fmt(chart.data.datasets[0].data[i])}`,
+                fillStyle: colors[i], strokeStyle: colors[i], lineWidth: 0, pointStyle: 'circle',
+                fontColor: TEXT_2, hidden: !chart.getDataVisibility(i), index: i,
+              })),
+            },
+          },
+          tooltip: { callbacks: { label: ctx => ` ${ctx.label}: ${empty ? '—' : fmt(ctx.raw)}` } },
+        },
+      },
+    });
+    return;
+  }
+
+  const horizontal = !!model.horizontal;
+  const stacked    = !!model.stacked;
+  const datasets   = model.series.map(s => ({
+    label: s.label,
+    data: s.data,
+    backgroundColor: s.color,
+    borderColor: SURFACE,
+    borderWidth: stacked ? 1 : 0,
+    borderRadius: 4,
+    borderSkipped: false,
+    maxBarThickness: 36,
+  }));
+  const valueAxis = {
+    stacked, beginAtZero: true, grid: { color: GRID },
+    ticks: {
+      font: FONT_SMALL, color: TEXT_MUTED, precision: model.unit === 'tasks' ? 0 : undefined,
+      callback: v => (model.unit === 'tasks' ? v : v + 'h'),
+    },
+  };
+  const labelAxis = { stacked, grid: { display: false }, ticks: { font: FONT_SMALL, color: TEXT_MUTED, autoSkip: !horizontal } };
+
+  canvas._ci = new Chart(canvas, {
+    type: 'bar',
+    data: { labels: model.labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      indexAxis: horizontal ? 'y' : 'x',
+      plugins: {
+        legend: {
+          display: datasets.length > 1,
+          position: 'top',
+          labels: { font: FONT, color: TEXT_2, usePointStyle: true, pointStyleWidth: 10 },
+        },
+        tooltip: { callbacks: { label: ctx => ` ${ctx.dataset.label}: ${fmt(ctx.raw)}` } },
+      },
+      scales: horizontal ? { x: valueAxis, y: labelAxis } : { x: labelAxis, y: valueAxis },
+    },
+  });
+}
+

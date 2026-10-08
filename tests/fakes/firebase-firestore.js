@@ -96,11 +96,26 @@ export function setDoc(ref, value) {
   return write('setDoc', ref, () => coll(ref.collection).set(ref.id, clone(value)), value);
 }
 
+// Como no SDK, uma chave com ponto ('a.b') altera só o campo aninhado.
+function applyUpdate(stored, value) {
+  const out = clone(stored);
+  for (const [key, v] of Object.entries(clone(value))) {
+    const path = key.split('.');
+    let node = out;
+    path.slice(0, -1).forEach(p => {
+      if (typeof node[p] !== 'object' || node[p] === null) node[p] = {};
+      node = node[p];
+    });
+    node[path.at(-1)] = v;
+  }
+  return out;
+}
+
 export function updateDoc(ref, value) {
   return write('updateDoc', ref, () => {
     const c = coll(ref.collection);
     if (!c.has(ref.id)) throw fsError('not-found', `No document to update: ${ref.collection}/${ref.id}`);
-    c.set(ref.id, { ...c.get(ref.id), ...clone(value) });
+    c.set(ref.id, applyUpdate(c.get(ref.id), value));
   }, value);
 }
 
@@ -122,7 +137,7 @@ export function writeBatch() {
         const c = coll(ref.collection);
         if (op === 'delete') c.delete(ref.id);
         else if (op === 'set') c.set(ref.id, clone(value));
-        else c.set(ref.id, { ...c.get(ref.id), ...clone(value) });
+        else c.set(ref.id, applyUpdate(c.get(ref.id), value));
       });
     },
   };

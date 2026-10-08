@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   formatDate, formatDatetime, formatHours, formatDuration, generateId,
-  responsibleOf, isOverdue, todayISO, showToast,
+  responsibleOf, isOverdue, todayISO, localDayISO, showToast,
 } from '../../renderer/js/utils.js';
 
 describe('formatação de datas', () => {
@@ -84,6 +84,12 @@ describe('prazos', () => {
 
   it('todayISO devolve a data de hoje (AAAA-MM-DD)', () => {
     expect(todayISO()).toBe('2026-09-26');
+  });
+
+  it('localDayISO usa o dia do relógio local (não o de UTC)', () => {
+    expect(localDayISO(new Date(2026, 9, 7, 23, 30))).toBe('2026-10-07');
+    expect(localDayISO(new Date(2026, 0, 1, 0, 5))).toBe('2026-01-01');
+    expect(localDayISO()).toBe(localDayISO(new Date()));
   });
 
   it('isOverdue: prazo no passado e tarefa não concluída → vencida', () => {

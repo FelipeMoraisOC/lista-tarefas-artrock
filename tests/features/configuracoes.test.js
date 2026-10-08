@@ -1,7 +1,7 @@
 // Funcionalidade: Configurações (perfil, timer, recarregar, sair).
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { __doc } from 'firebase/firestore';
+import { __doc, __failNext } from 'firebase/firestore';
 import { authCalls } from 'firebase/auth';
 import { initSettings } from '../../renderer/js/views/settings.js';
 import { initTaskTimer } from '../../renderer/js/components/task-timer.js';
@@ -12,9 +12,9 @@ import { mountAppShell, $, click, check, text, lastToast } from '../helpers/dom.
 const me = USERS.dev;
 let main, reload;
 
-async function open({ timerRunningFor = 0 } = {}) {
+async function open({ timerRunningFor = 0, as = me } = {}) {
   seedWorld({ tasks: [makeTask({ id: 'A', status: 'Em Andamento', hoursInvested: 1 })] });
-  signInAs(me);
+  signInAs(as);
   main = mountAppShell();
   await initTaskTimer(me, {});
   if (timerRunningFor) {
@@ -84,3 +84,37 @@ describe('Configurações', () => {
     expect(location.hash).toBe('#dashboard');
   });
 });
+
+describe('Configurações — PRESET Dashboard Equipe', () => {
+  const choice = days => $(`input[name="set-team-days"][value="${days}"]`, main);
+
+  it('só aparece para o setor Admin', async () => {
+    await open();
+    expect(choice(14)).toBeNull();
+    expect(text(main)).not.toContain('PRESET Dashboard Equipe');
+  });
+
+  it('Admin escolhe o período padrão (7, 14 ou 30 dias); começa em 14', async () => {
+    await open({ as: USERS.admin });
+    expect(text(main)).toContain('PRESET Dashboard Equipe');
+    expect(choice(14).checked).toBe(true);
+
+    check(choice(30));
+    await flush();
+    expect(__doc('users', USERS.admin.id).teamDashboard.defaultDays).toBe(30);
+    expect(lastToast()).toContain('Últimos 30 dias');
+
+    await initSettings(main, { reload });
+    expect(choice(30).checked).toBe(true);
+  });
+
+  it('falha ao salvar: avisa e volta a escolha anterior', async () => {
+    await open({ as: USERS.admin });
+    __failNext('updateDoc', 'unavailable', 'Sem conexão');
+    check(choice(7));
+    await flush();
+    expect(lastToast()).toContain('Não foi possível salvar');
+    expect(choice(14).checked).toBe(true);
+  });
+});
+

@@ -1,8 +1,11 @@
-// ── Configurações — perfil, timer e sessão ────────────────
+// ── Configurações — perfil, timer, Dashboard Equipe e sessão ─
 //
 // Aberta pelo usuário no topo do menu lateral.
 
-import { getCurrentUser, getSectors } from '../store.js';
+import {
+  getCurrentUser, getSectors, isAdmin, getTeamDashboardPrefs, saveTeamDashboardPrefs,
+} from '../store.js';
+import { PRESET_DAYS } from '../team-dashboard-state.js';
 import { logout } from '../auth.js';
 import {
   isTimerEnabled, setTimerEnabled, stopTaskTimer, flushTaskTimer,
@@ -13,6 +16,8 @@ import { showToast } from '../utils.js';
 // `reload` pode ser trocado nos testes (o padrão recarrega a janela).
 export async function initSettings(container, { reload = () => location.reload() } = {}) {
   const [user, sectors] = await Promise.all([getCurrentUser(), getSectors()]);
+  const admin = await isAdmin(user);
+  let teamDays = admin ? (await getTeamDashboardPrefs()).defaultDays : null;
   const sectorNames = (user.sectorIds ?? [])
     .map(id => sectors.find(s => s.id === id)?.name ?? id)
     .join(', ');
@@ -38,6 +43,21 @@ export async function initSettings(container, { reload = () => location.reload()
           <input type="checkbox" class="set-switch" id="set-timer" ${isTimerEnabled(user.id) ? 'checked' : ''} />
         </label>
       </section>
+
+      ${admin ? `
+      <section class="set-card">
+        <div class="set-card-title">Dashboard Equipe</div>
+        <fieldset class="set-row set-fieldset">
+          <legend class="set-row-text">
+            <span class="set-row-title">PRESET Dashboard Equipe</span>
+            <span class="set-row-desc">Período que a Dashboard Equipe mostra ao abrir e ao clicar em "Resetar filtros".</span>
+          </legend>
+          <div class="set-choices">
+            ${PRESET_DAYS.map(d => `
+              <label class="set-choice"><input type="radio" name="set-team-days" value="${d}" ${d === teamDays ? 'checked' : ''} /> Últimos ${d} dias</label>`).join('')}
+          </div>
+        </fieldset>
+      </section>` : ''}
 
       <section class="set-card">
         <div class="set-card-title">Aplicação</div>
@@ -71,6 +91,24 @@ export async function initSettings(container, { reload = () => location.reload()
     } finally {
       timerSwitch.disabled = false;
     }
+  });
+
+  container.querySelectorAll('input[name="set-team-days"]').forEach(radio => {
+    radio.addEventListener('change', async () => {
+      const days = Number(radio.value);
+      const radios = [...container.querySelectorAll('input[name="set-team-days"]')];
+      radios.forEach(r => { r.disabled = true; });
+      try {
+        await saveTeamDashboardPrefs({ defaultDays: days });
+        teamDays = days;
+        showToast(`Dashboard Equipe: o padrão agora é "Últimos ${days} dias".`, 'success');
+      } catch (err) {
+        showToast(`Não foi possível salvar o PRESET: ${esc(err.message)}`, 'error');
+        radios.forEach(r => { r.checked = Number(r.value) === teamDays; });
+      } finally {
+        radios.forEach(r => { r.disabled = false; });
+      }
+    });
   });
 
   document.getElementById('set-reload').addEventListener('click', async e => {

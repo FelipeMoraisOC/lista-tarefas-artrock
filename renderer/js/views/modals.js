@@ -1180,7 +1180,9 @@ export async function openTaskDetail(task, onSave) {
     btn.disabled = true; btn.textContent = 'Salvando...';
 
     try {
-      const updated = await updateTask(W.id, W);
+      // O registro diário é do timer: a cópia aberta pode estar velha
+      const { dailyHours, ...fields } = W;
+      const updated = await updateTask(W.id, fields);
       syncTimerHours(W.id, W.hoursInvested, capturedAt);   // o timer passa a contar deste valor
       hoursEdited = false;
       clearDescriptionDraft(W.id);

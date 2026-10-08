@@ -19,9 +19,13 @@
 // - computador suspenso (5+ min sem batimento) → pausa e credita só até
 //   antes da suspensão;
 // - gravações não confirmadas (offline) ficam pendentes e são refeitas.
+//
+// Horas por dia: cada gravação também soma o tempo novo em `dailyHours`
+// ({ 'AAAA-MM-DD': horas }, dia local), com o valor ABSOLUTO do dia — a
+// Dashboard Equipe usa esse registro para saber em que dia o tempo foi gasto.
 
 import { getTasks, patchTask } from '../store.js';
-import { showToast, formatDuration, responsibleOf, todayISO } from '../utils.js';
+import { showToast, formatDuration, responsibleOf, todayISO, localDayISO } from '../utils.js';
 import { keepFocus } from './a11y.js';
 
 const TICK_MS        = 1000;
@@ -67,6 +71,7 @@ let st       = idleState();
 let tasks    = [];            // tarefas em andamento, na ordem da lista
 let order    = [];            // ids na ordem escolhida pelo usuário
 let existing = new Set();     // ids de todas as tarefas (para ignorar excluídas)
+let byId     = new Map();     // todas as tarefas (para o registro diário de quem saiu da lista)
 let pending  = {};            // taskId → campos ainda não confirmados pelo Firebase
 const known    = new Map();   // taskId → { sec, at } gravados/sincronizados nesta sessão
 const inflight = new Set();
@@ -143,17 +148,64 @@ function send(taskId, fields) {
   return p;
 }
 
+// Divide `sec` segundos que terminaram em `at` pelos dias locais
+// (um trecho que passou da meia-noite fica parte em cada dia).
+function splitByDay(sec, at) {
+  const out = [];
+  let left = sec, cursor = at;
+  while (left > 1e-6) {
+    const d = new Date(cursor);
+    const midnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const take = Math.min(left, (cursor - midnight) / 1000);
+    if (take > 0) out.push([localDayISO(d), take]);   // (meia-noite exata: nada neste dia)
+    left  -= Math.max(0, take);
+    cursor = midnight - 1;   // último instante do dia anterior
+  }
+  return out;
+}
+
+// Campos `dailyHours.<dia>` com o novo valor absoluto de cada dia.
+function dailyFields(task, deltaSec, at, split) {
+  if (!task || !(deltaSec > 0)) return {};
+  const parts = split ? splitByDay(deltaSec, at) : [[localDayISO(new Date(at)), deltaSec]];
+  const daily = { ...(task.dailyHours ?? {}) };
+  const fields = {};
+  parts.forEach(([day, s]) => {
+    daily[day] = toHours(toSec(daily[day]) + s);
+    fields[`dailyHours.${day}`] = daily[day];
+  });
+  task.dailyHours = daily;
+  return fields;
+}
+
 // Grava o total absoluto de segundos (e campos extras) de uma tarefa.
-function writeHours(taskId, sec, extra = {}) {
-  const fields = { hoursInvested: toHours(sec), ...extra };
-  const task = tasks.find(t => t.id === taskId);
+// O tempo novo (diferença para o total anterior) entra no registro diário:
+// por padrão como um trecho que terminou em `at`; `split: false` põe tudo no dia de `at`.
+function writeHours(taskId, sec, extra = {}, { at = Date.now(), split = true } = {}) {
+  const task  = tasks.find(t => t.id === taskId) ?? byId.get(taskId);
+  const delta = task ? sec - toSec(task.hoursInvested) : 0;
+  const fields = { hoursInvested: toHours(sec), ...extra, ...dailyFields(task, delta, at, split) };
   if (task) {
     // Primeiro registro de tempo marca o início da tarefa
     if (!task.startDate && !('startDate' in extra)) fields.startDate = todayISO();
-    Object.assign(task, fields);
+    Object.assign(task, withoutDaily(fields));
   }
   known.set(taskId, { sec, at: Date.now() });
   return send(taskId, fields);
+}
+
+// Campos sem as chaves `dailyHours.<dia>` (essas já foram aplicadas em task.dailyHours).
+function withoutDaily(fields) {
+  return Object.fromEntries(Object.entries(fields).filter(([k]) => !k.startsWith('dailyHours.')));
+}
+
+// Tarefa + gravações pendentes (as chaves `dailyHours.<dia>` viram o mapa).
+function withPending(task, fields = {}) {
+  const out = { ...task, ...withoutDaily(fields) };
+  Object.entries(fields).forEach(([k, v]) => {
+    if (k.startsWith('dailyHours.')) out.dailyHours = { ...(out.dailyHours ?? {}), [k.slice(11)]: v };
+  });
+  return out;
 }
 
 // Fecha o trecho em andamento da tarefa ativa e grava o total, se mudou.
@@ -215,7 +267,7 @@ function pauseAt(until) {
   const changed = sec - st.savedSec >= 1;
   st = idleState();
   persist();
-  if (changed && (!existing.size || existing.has(id))) writeHours(id, sec);
+  if (changed && (!existing.size || existing.has(id))) writeHours(id, sec, {}, { at: until });
   render();
   return name;
 }
@@ -252,7 +304,7 @@ function addTime(taskId, minutes) {
     st.baseSec += minutes * 60;
     commitActive();
   } else {
-    writeHours(taskId, toSec(task.hoursInvested) + minutes * 60);
+    writeHours(taskId, toSec(task.hoursInvested) + minutes * 60, {}, { split: false });
   }
   render();
   showToast(`+${minutes} min em "${esc(task.name)}".`, 'success');
@@ -334,6 +386,16 @@ async function openTask(id) {
 
 // ── Dados ─────────────────────────────────────────────────
 
+// Lê todas as tarefas só para o registro diário (sem mexer na lista).
+async function loadAll() {
+  try {
+    const all = await getTasks();
+    byId = new Map(all.map(t => [t.id, withPending(t, pending[t.id])]));
+  } catch (err) {
+    console.error('[timer] Falha ao carregar tarefas', err);
+  }
+}
+
 async function reload() {
   if (!user) return;
   const seq = ++reloadSeq;
@@ -348,11 +410,12 @@ async function reload() {
   if (seq !== reloadSeq || !user) return;
 
   existing = new Set(all.map(t => t.id));
+  byId     = new Map(all.map(t => [t.id, withPending(t, pending[t.id])]));
 
   // Gravações ainda não confirmadas valem sobre o que veio do cache
   const mine = all
     .filter(t => t.type === 'task' && responsibleOf(t) === user.id)
-    .map(t => ({ ...t, ...(pending[t.id] ?? {}) }))
+    .map(t => byId.get(t.id))
     .filter(t => t.status === 'Em Andamento');
 
   const ids = new Set(mine.map(t => t.id));
@@ -693,6 +756,7 @@ export async function initTaskTimer(currentUser, hookFns = {}) {
   // App ficou fechado com o timer rodando: credita até o último batimento
   if (st.running && Date.now() - st.lastBeat > RESUME_GAP_MS) {
     const since = st.lastBeat;
+    await loadAll();   // o registro diário precisa das horas e dias já gravados
     const name  = pauseAt(since);
     showToast(`Timer de "${esc(name)}" pausado porque o app foi fechado. Tempo registrado até ${hhmm(since)}.`, 'info', { duration: 9000 });
   }
@@ -717,6 +781,7 @@ export function teardownTaskTimer() {
   order = [];
   pending = {};
   existing = new Set();
+  byId = new Map();
   known.clear();
   tickListeners.clear();
   reloadSeq++;

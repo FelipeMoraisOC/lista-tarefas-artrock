@@ -61,6 +61,8 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.9",
-    "firebase": "^12.19.0"
+    "exceljs": "^4.4.0",
+    "firebase": "^12.19.0",
+    "jspdf": "^4.2.1"
   }
 }

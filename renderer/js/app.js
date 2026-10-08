@@ -7,6 +7,7 @@ import { initUsers } from './views/users.js';
 import { initDelegated } from './views/delegated.js';
 import { initBacklog } from './views/backlog.js';
 import { initSettings } from './views/settings.js';
+import { initTeamDashboard } from './views/team-dashboard.js';
 import { openCreateTask } from './views/modals.js';
 import { initTaskTimer, teardownTaskTimer, flushTaskTimer } from './components/task-timer.js';
 import { initSidebarToggle } from './components/sidebar-toggle.js';
@@ -24,16 +25,18 @@ const ROUTES = {
   delegated: { fn: initDelegated, title: 'Tarefas Delegadas' },
   backlog:   { fn: initBacklog,   title: 'Backlog' },
   settings:  { fn: initSettings,  title: 'Configurações' },
+  team:      { fn: initTeamDashboard, title: 'Dashboard Equipe', adminOnly: true },
 };
 
-// Mostra o menu Administração apenas para o setor Admin e esconde
+// Mostra os menus de Admin (Administração, Usuários, Dashboard Equipe) apenas para o setor Admin e esconde
 // "Nova Tarefa" nas páginas que não usam o fluxo padrão
 // (o Backlog tem o próprio botão, com escolha de setor).
 function applyAccessUI(admin, page) {
   document.getElementById('nav-admin').classList.toggle('hidden', !admin);
   document.getElementById('nav-users').classList.toggle('hidden', !admin);
+  document.getElementById('nav-team').classList.toggle('hidden', !admin);
   document.getElementById('btn-new-task').classList.toggle('hidden',
-    ['admin', 'users', 'backlog', 'settings'].includes(page));
+    ['admin', 'users', 'backlog', 'settings', 'team'].includes(page));
 }
 
 async function navigate(raw) {

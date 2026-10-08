@@ -75,3 +75,10 @@ export function isOverdue(deadline, status) {
 export function todayISO() {
   return new Date().toISOString().split('T')[0];
 }
+
+// Dia do relógio local (AAAA-MM-DD). `todayISO()` usa UTC e, no Brasil,
+// "vira o dia" às 21h — para registrar horas por dia, use este.
+export function localDayISO(date = new Date()) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
