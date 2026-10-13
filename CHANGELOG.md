@@ -4,7 +4,7 @@ Histórico de novidades e melhorias do aplicativo.
 
 ---
 
-## [2.0.0] — 2026-10-08
+## [2.0.0] — 2026-10-13
 
 ### Novidades
 
