@@ -1,15 +1,15 @@
 // Funcionalidade: Gerenciar Usuários (Admin).
 
 import { describe, it, expect } from 'vitest';
-import { __doc } from 'firebase/firestore';
+import { __doc, __all } from 'firebase/firestore';
 import { initUsers } from '../../renderer/js/views/users.js';
-import { seedWorld, signInAs, USERS } from '../helpers/world.js';
+import { seedWorld, signInAs, makeTask, USERS } from '../helpers/world.js';
 import { mountAppShell, $, $$, click, typeInto, check, settle, text, modal, lastToast, accessibleName, unnamedControls } from '../helpers/dom.js';
 
 let main;
 
-async function openAs(user) {
-  seedWorld();
+async function openAs(user, world = {}) {
+  seedWorld(world);
   signInAs(user);
   main = mountAppShell();
   await initUsers(main);
@@ -95,3 +95,84 @@ describe('Usuários — leitores de tela', () => {
     expect(accessibleName($('#uf-close'))).toBe('Fechar');
   });
 });
+
+describe('Usuários — solicitante externo (sem acesso ao sistema)', () => {
+  const JOANA = { id: 'ext-joana', name: 'Joana Cliente', initials: 'JC', external: true };
+  const withJoana = () => ({
+    users: [...Object.values(USERS), JOANA],
+    tasks: [makeTask({ id: 't1', requesterId: JOANA.id }), makeTask({ id: 't2', requesterId: JOANA.id })],
+  });
+  const shown = el => !el.closest('[hidden]');
+  const row = id => $(`#users-body tr[data-id="${id}"]`, main);
+
+  it('cadastra só com nome e iniciais: UID, email, cargo e setores somem do formulário', async () => {
+    await openAs(USERS.admin);
+    click($('#users-new', main));
+    check($('#uf-kind-external'));
+    expect(shown($('#uf-uid'))).toBe(false);
+    expect(shown($('#uf-email'))).toBe(false);
+    expect(shown($('#uf-role'))).toBe(false);
+    expect(shown($('#uf-sectors'))).toBe(false);
+
+    typeInto($('#uf-name'), 'Pedro Fornecedor');
+    typeInto($('#uf-initials'), 'pf');
+    click($('#uf-save'));
+    await settle();
+
+    const [pedro] = __all('users').filter(u => u.external);
+    expect(pedro).toMatchObject({ name: 'Pedro Fornecedor', initials: 'PF', external: true });
+    expect(pedro.email).toBeUndefined();
+    expect(lastToast()).toContain('Solicitante externo criado!');
+    expect(text($('.badge-external', row(pedro.id)))).toBe('Solicitante externo');
+  });
+
+  it('externo sem nome: avisa e não fecha', async () => {
+    await openAs(USERS.admin);
+    click($('#users-new', main));
+    check($('#uf-kind-external'));
+    typeInto($('#uf-initials'), 'XX');
+    click($('#uf-save'));
+    await settle();
+    expect(lastToast()).toContain('Informe o nome.');
+    expect(modal()).not.toBeNull();
+  });
+
+  it('editar um externo muda nome e iniciais', async () => {
+    await openAs(USERS.admin, withJoana());
+    click($(`[data-act="edit"][data-id="${JOANA.id}"]`, main));
+    expect($('#uf-kind-external').checked).toBe(true);
+    typeInto($('#uf-name'), 'Joana Souza');
+    click($('#uf-save'));
+    await settle();
+    expect(__doc('users', JOANA.id)).toMatchObject({ name: 'Joana Souza', external: true });
+    expect(lastToast()).toContain('Solicitante externo atualizado!');
+  });
+
+  it('depois vira usuário do sistema: ganha UID, email e setores, e leva as tarefas junto', async () => {
+    await openAs(USERS.admin, withJoana());
+    click($(`[data-act="edit"][data-id="${JOANA.id}"]`, main));
+    check($('#uf-kind-system'));
+    expect(shown($('#uf-uid'))).toBe(true);
+    expect($('#uf-uid').disabled).toBe(false);
+    expect(text($('#uf-promote-hint'))).toContain('2 tarefas');
+
+    typeInto($('#uf-uid'), 'uid-joana');
+    typeInto($('#uf-email'), 'joana@cliente.test');
+    check($('#uf-sectors input[value="s2"]'));
+    click($('#uf-save'));
+    await settle();
+
+    expect(__doc('users', JOANA.id)).toBeUndefined();
+    expect(__doc('users', 'uid-joana')).toMatchObject({ name: 'Joana Cliente', email: 'joana@cliente.test', sectorIds: ['s2'] });
+    expect(__doc('tasks', 't1').requesterId).toBe('uid-joana');
+    expect(lastToast()).toContain('Joana Cliente agora é usuário do sistema');
+    expect(row('uid-joana')).not.toBeNull();
+  });
+
+  it('usuário do sistema não tem a opção de virar externo', async () => {
+    await openAs(USERS.admin);
+    click($(`[data-act="edit"][data-id="${USERS.sales.id}"]`, main));
+    expect($('#uf-kind-external')).toBeNull();
+  });
+});
+

@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { initTasks } from '../../renderer/js/views/tasks.js';
 import { seedWorld, signInAs, makeTask, USERS } from '../helpers/world.js';
-import { mountAppShell, $, $$, click, typeInto, choose, waitFor, text, modal, pressKey, unnamedControls } from '../helpers/dom.js';
+import { mountAppShell, $, $$, click, typeInto, choose, waitFor, text, modal, pressKey, unnamedControls, accessibleName } from '../helpers/dom.js';
 
 const me = USERS.dev;
 let main;
@@ -57,6 +57,53 @@ describe('Minhas Tarefas', () => {
     expect(names()).toEqual(['Ata', 'Deploy', 'Bug login']);
     click(sortBtn('requesterId'));
     expect(names()).toEqual(['Ata', 'Deploy', 'Bug login']);   // solicitantes: Bruno, Carla, Diego
+  });
+
+  it('clicar de novo no critério ativo inverte a ordem; a seta e o nome mostram a direção', async () => {
+    await open(TASKS());
+    click(sortBtn('deadline'));
+    expect(names()).toEqual(['Ata', 'Deploy', 'Bug login']);
+    expect(text(sortBtn('deadline'))).toBe('Prazo ▲');
+    expect(accessibleName(sortBtn('deadline'))).toBe('Prazo, crescente');
+    expect(text(sortBtn('priority'))).toBe('Prioridade');          // inativo: sem seta
+
+    click(sortBtn('deadline'));
+    expect(names()).toEqual(['Bug login', 'Deploy', 'Ata']);
+    expect(text(sortBtn('deadline'))).toBe('Prazo ▼');
+    expect(accessibleName(sortBtn('deadline'))).toBe('Prazo, decrescente');
+  });
+
+  it('"Última modificação": começa pela tarefa editada mais recentemente; clicar de novo inverte', async () => {
+    await open([
+      makeTask({ name: 'Antiga',  updatedAt: '2026-09-01T10:00:00.000Z' }),
+      makeTask({ name: 'Recente', updatedAt: '2026-10-05T10:00:00.000Z' }),
+      makeTask({ name: 'Meio',    updatedAt: '2026-09-20T10:00:00.000Z' }),
+    ]);
+    click(sortBtn('updatedAt'));
+    expect(text(sortBtn('updatedAt'))).toBe('Última modificação ▼');
+    expect(names()).toEqual(['Recente', 'Meio', 'Antiga']);
+    click(sortBtn('updatedAt'));
+    expect(names()).toEqual(['Antiga', 'Meio', 'Recente']);
+  });
+
+  it('trocar de aba mantém o critério e a direção', async () => {
+    await open(TASKS());
+    click(sortBtn('deadline'));
+    click(sortBtn('deadline'));
+    click(tab('Concluído'));
+    click(tab('Todas'));
+    expect(accessibleName(sortBtn('deadline'))).toBe('Prazo, decrescente');
+    expect(names()).toEqual(['Bug login', 'Deploy', 'Ata']);
+  });
+
+  it('a ordenação escolhida é lembrada ao voltar para a tela', async () => {
+    await open(TASKS());
+    click(sortBtn('deadline'));
+    click(sortBtn('deadline'));
+    main = mountAppShell();
+    await initTasks(main);
+    expect(sortBtn('deadline').classList.contains('active')).toBe(true);
+    expect(names()).toEqual(['Bug login', 'Deploy', 'Ata']);
   });
 
   it('numa aba de status, a ordenação "Status" some e passa para prioridade', async () => {

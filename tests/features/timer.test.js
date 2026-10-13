@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { __doc, __seed, __writes, __failNext, __setOffline, stats } from 'firebase/firestore';
 import {
-  initTaskTimer, teardownTaskTimer, flushTaskTimer, stopTaskTimer, setTimerEnabled,
+  initTaskTimer, teardownTaskTimer, flushTaskTimer, stopTaskTimer, setTimerEnabled, getAutoStop, setAutoStop,
 } from '../../renderer/js/components/task-timer.js';
 import { bust, createTask, updateTask, deleteTask } from '../../renderer/js/store.js';
 import { openTaskDetail } from '../../renderer/js/views/modals.js';
@@ -43,7 +43,7 @@ const savedState  = () => JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null'
 const rect = (top, height) => ({ top, height, bottom: top + height, left: 0, right: 200, width: 200, x: 0, y: top });
 
 function fakeLayout() {
-  $('#task-timer .tt-done-zone').getBoundingClientRect = () => rect(430, 50);   // zona "Concluir" termina em y=480
+  $('#task-timer .tt-done-zone').getBoundingClientRect = () => rect(430, 50);   // zona "Concluir": y 430 a 480 (meio em 455)
   $$('#task-timer .tt-item').forEach((el, i) => { el.getBoundingClientRect = () => rect(500 + i * 30, 26); });
 }
 
@@ -195,7 +195,7 @@ describe('Timer — arrastar', () => {
     toggle();
     await flush(30_000);
 
-    dragTo('A', 470);
+    dragTo('A', 440);
     expect($('#task-timer').classList.contains('is-over-done')).toBe(false);
     expect($('#task-timer .tt-item[data-id="A"]').classList.contains('is-completing')).toBe(true);
     await flush(420 + 300);
@@ -215,7 +215,7 @@ describe('Timer — arrastar', () => {
     await startWith();
     toggle();
     await flush(30_000);
-    dragTo('A', 470);
+    dragTo('A', 440);
     await flush(420 + 300);
     await flush(5000);                       // B contou 5s (o "Desfazer" fica 7s na tela)
 
@@ -229,19 +229,59 @@ describe('Timer — arrastar', () => {
     expect(secondsOf('A')).toBe(5400 + 30);
   });
 
+  it('concluir pelo timer registra a hora da mudança de status; "Desfazer" devolve a anterior', async () => {
+    await startWith([
+      makeTask({ id: 'A', name: 'Tarefa A', status: 'Em Andamento', hoursInvested: 1.5, statusChangedAt: '2026-09-20T10:00:00.000Z' }),
+      taskB(),
+    ]);
+    toggle();
+    await flush(30_000);
+    dragTo('A', 440);
+    await flush(420 + 300);
+    expect(__doc('tasks', 'A').statusChangedAt).toBe(new Date(START.getTime() + 30_000 + 420).toISOString());
+
+    click($('#toast-container .toast-action'));
+    await flush(300);
+    expect(__doc('tasks', 'A').statusChangedAt).toBe('2026-09-20T10:00:00.000Z');
+  });
+
   it('o "Desfazer" some depois de alguns segundos', async () => {
     await startWith();
     toggle();
     await flush(30_000);
-    dragTo('A', 470);
+    dragTo('A', 440);
     await flush(420 + 300);
     await flush(8000);
     expect($('#toast-container .toast-action')).toBeNull();
   });
 
+  it('soltar na metade de baixo da zona "Concluir" (logo acima da lista) só põe a tarefa no topo — não conclui', async () => {
+    await startWith();
+    toggle();
+    await flush(10_000);
+    dragTo('B', 470);
+    await flush(500);
+    expect(items()).toEqual(['B', 'A']);
+    expect(__doc('tasks', 'B').status).toBe('Em Andamento');
+    expect(runningId()).toBe('B');
+  });
+
+  it('a zona só fica destacada ("solte para concluir") quando o ponteiro passa da metade dela', async () => {
+    await startWith();
+    fakeLayout();
+    const item = $('#task-timer .tt-item[data-id="B"]');
+    pointer(item, 'pointerdown', 543);
+    pointer(item, 'pointermove', 535);
+    pointer(item, 'pointermove', 470);
+    expect($('#task-timer').classList.contains('is-over-done')).toBe(false);
+    pointer(item, 'pointermove', 440);
+    expect($('#task-timer').classList.contains('is-over-done')).toBe(true);
+    pointer(item, 'pointerup', 500);
+  });
+
   it('não conclui tarefa sem nenhum tempo registrado', async () => {
     await startWith();
-    dragTo('B', 470);
+    dragTo('B', 440);
     await flush(500);
     expect(lastToast()).toContain('Registre algum tempo nesta tarefa antes de concluí-la.');
     expect(__doc('tasks', 'B').status).toBe('Em Andamento');
@@ -455,16 +495,30 @@ describe('Timer — nunca perder tempo', () => {
     expect(savedState().st.lastBeat).toBe(Date.now());
   });
 
-  it('computador suspenso (5+ min sem batimento): pausa e não conta o tempo dormindo', async () => {
+  it('computador suspenso: o tempo suspenso conta, o timer continua e avisa para corrigir se preciso', async () => {
     await startWith();
     toggle();
     await flush(5000);
     vi.setSystemTime(Date.now() + 40 * 60 * 1000);   // dormiu 40 min sem os timers rodarem
     await flush(1000);
+    expect(runningId()).toBe('A');
+    expect(timeOf('A')).toBe('2:10:06');             // 1:30:00 + 5s + 40 min + 1s
+    expect(lastToast()).toContain('suspenso por 40 min');
+    expect(lastToast()).toContain('continuou contando');
+
+    toggle();
     await flush(300);
-    expect(runningId()).toBeNull();
-    expect(secondsOf('A')).toBe(5400 + 5);
-    expect(lastToast()).toContain('o computador ficou inativo');
+    expect(secondsOf('A')).toBe(5400 + 5 + 2400 + 1);
+  });
+
+  it('suspensão longa (a noite toda) também conta, e o aviso mostra as horas', async () => {
+    await startWith();
+    toggle();
+    await flush(1000);
+    vi.setSystemTime(Date.now() + (14 * 60 + 5) * 60 * 1000);
+    await flush(1000);
+    expect(runningId()).toBe('A');
+    expect(lastToast()).toContain('suspenso por 14 h 05 min');
   });
 
   it('fechar o app (flush) grava o total e o timer segue "rodando" para um reinício rápido', async () => {
@@ -710,3 +764,72 @@ describe('Timer — teclado e leitores de tela', () => {
     expect(__doc('tasks', 'B').status).toBe('Em Andamento');
   });
 });
+
+describe('Timer — parada automática (Configurações)', () => {
+  const at = (h, m, sec = 0) => new Date(2026, 8, 26, h, m, sec);
+  const autoStop = cfg => localStorage.setItem(`artrock:timer-autostop:${me.id}`, JSON.stringify(cfg));
+
+  it('vem desligada: passar das 17:30 não pausa', async () => {
+    vi.setSystemTime(at(17, 29, 50));
+    await startWith();
+    toggle();
+    await flush(20_000);
+    expect(runningId()).toBe('A');
+  });
+
+  it('ligada: às 17:30 o timer pausa sozinho, grava até 17:30 e avisa', async () => {
+    autoStop({ enabled: true, time: '17:30' });
+    vi.setSystemTime(at(17, 29, 50));
+    await startWith();
+    toggle();
+    await flush(15_000);
+    expect(runningId()).toBeNull();
+    expect(secondsOf('A')).toBe(5400 + 10);
+    expect(lastToast()).toContain('pausado automaticamente às 17:30');
+  });
+
+  it('computador suspenso das 17:00 às 19:00: grava até 17:30 e o timer fica pausado', async () => {
+    autoStop({ enabled: true, time: '17:30' });
+    vi.setSystemTime(at(17, 0));
+    await startWith();
+    toggle();
+    vi.setSystemTime(at(19, 0));
+    await flush(1000);
+    await flush(300);
+    expect(runningId()).toBeNull();
+    expect(secondsOf('A')).toBe(5400 + 30 * 60);
+    expect(lastToast()).toContain('pausado automaticamente às 17:30');
+  });
+
+  it('iniciado depois do horário, não pausa no mesmo dia (para quem fica até mais tarde)', async () => {
+    autoStop({ enabled: true, time: '17:30' });
+    vi.setSystemTime(at(18, 0));
+    await startWith();
+    toggle();
+    await flush(60_000);
+    expect(runningId()).toBe('A');
+  });
+
+  it('respeita o horário escolhido (ex.: 18:15)', async () => {
+    autoStop({ enabled: true, time: '18:15' });
+    vi.setSystemTime(at(17, 29, 50));
+    await startWith();
+    toggle();
+    await flush(20_000);
+    expect(runningId()).toBe('A');
+    vi.setSystemTime(at(18, 15, 5));
+    await flush(1000);
+    await flush(300);
+    expect(runningId()).toBeNull();
+    expect(lastToast()).toContain('às 18:15');
+  });
+
+  it('getAutoStop/setAutoStop: padrão desligado às 17:30; horário inválido é ignorado', () => {
+    expect(getAutoStop(me.id)).toEqual({ enabled: false, time: '17:30' });
+    setAutoStop(me.id, { enabled: true, time: '08:05' });
+    expect(getAutoStop(me.id)).toEqual({ enabled: true, time: '08:05' });
+    setAutoStop(me.id, { enabled: true, time: '25:99' });
+    expect(getAutoStop(me.id)).toEqual({ enabled: true, time: '08:05' });
+  });
+});
+

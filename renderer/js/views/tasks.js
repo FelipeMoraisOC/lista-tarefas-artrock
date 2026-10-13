@@ -1,19 +1,30 @@
 // ── Minhas Tarefas view ───────────────────────────────────
+//
+// Duas visualizações dos mesmos dados: lista (cards em grade, com abas de
+// status, busca e ordenação) e Kanban (uma coluna por status, sem busca nem
+// ordenação — ver tasks-kanban.js). O interruptor troca sem buscar os dados de novo.
 
-import { getTasks, getUsers, getCategories, getActivityTypes, getCurrentUser } from '../store.js';
-import { formatDate, responsibleOf } from '../utils.js';
+import { getTasks, getUsers, getCategories, getActivityTypes, getCurrentUser, updateTask } from '../store.js';
+import { formatDate, responsibleOf, showToast, todayISO } from '../utils.js';
 import { renderTaskCards } from '../components/task-card.js';
 import { setPressed } from '../components/a11y.js';
+import { timerHoursFor, commitTimerIfActive } from '../components/task-timer.js';
+import { SORTS, sortTasks, nextSort, defaultDir, sortLabel, loadSort, saveSort } from '../task-sort.js';
+import {
+  renderKanban, focusCard, currentView, setSessionView, getKanbanDays, setKanbanDays, validDays,
+} from './tasks-kanban.js';
 
 export async function initTasks(container) {
   let activeStatus = 'Todas';
-  let sortBy       = 'status';
   let searchText   = '';
   let searchCol    = 'name';
 
   const [allTasks, users, categories, activityTypes, currentUser] = await Promise.all([
     getTasks(), getUsers(), getCategories(), getActivityTypes(), getCurrentUser(),
   ]);
+  let sort = loadSort(currentUser.id);   // { by, dir } — lembrada por usuário
+  let view = currentView(currentUser.id);   // 'list' | 'kanban'
+  let kanbanDays = getKanbanDays(currentUser.id);   // Kanban: filtro "últimos X dias"
 
   // Tasks the current user is responsible for (fallback to createdById for legacy tasks)
   let mine = allTasks.filter(t => t.type === 'task' && responsibleOf(t) === currentUser.id);
@@ -42,6 +53,7 @@ export async function initTasks(container) {
   }
 
   function filtered() {
+    if (view === 'kanban') return mine;   // Kanban: sem busca; a ordem é a do quadro
     const list = mine.filter(t => {
       if (activeStatus !== 'Todas' && t.status !== activeStatus) return false;
       if (!searchText.trim()) return true;
@@ -60,25 +72,98 @@ export async function initTasks(container) {
       return false;
     });
 
-    const priorityOrder = { Alta: 0, Média: 1, Baixa: 2 };
-    const statusOrder = { 'Para Fazer': 0, 'Em Andamento': 1, 'Concluído': 2 };
-    const compareText = (a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' });
+    return sortTasks(list, sort, { users });
+  }
 
-    return list.sort((a, b) => {
-      let result = 0;
-      if (sortBy === 'status') {
-        result = (statusOrder[a.status] ?? 99) - (statusOrder[b.status] ?? 99);
-      } else if (sortBy === 'priority') {
-        result = (priorityOrder[a.priority] ?? 99) - (priorityOrder[b.priority] ?? 99);
-      } else if (sortBy === 'deadline') {
-        result = (a.deadline ?? '9999-12-31').localeCompare(b.deadline ?? '9999-12-31');
-      } else if (sortBy === 'requesterId') {
-        const requesterA = users.find(u => u.id === a.requesterId)?.name ?? '';
-        const requesterB = users.find(u => u.id === b.requesterId)?.name ?? '';
-        result = compareText(requesterA, requesterB);
-      }
-      return result || compareText(a.name ?? '', b.name ?? '');
+  // Botões de ordenação: o ativo mostra a direção (▲ crescente / ▼ decrescente)
+  function renderSortButtons() {
+    const current = sort;
+    container.querySelectorAll('.sort-button').forEach(button => {
+      const by = button.dataset.sort;
+      const active = by === current.by;
+      setPressed(button, active);
+      button.innerHTML = `${SORTS[by].label}${active ? ` <span class="sort-dir" aria-hidden="true">${current.dir === 'desc' ? '▼' : '▲'}</span>` : ''}`;
+      if (active) button.setAttribute('aria-label', sortLabel(current));
+      else button.removeAttribute('aria-label');
+      button.title = active ? `${sortLabel(current)} — clique para inverter` : `Ordenar por ${SORTS[by].label.toLowerCase()}`;
+      button.classList.toggle('hidden', by === 'status' && activeStatus !== 'Todas');
     });
+  }
+
+  const cardCtx = { categories, activityTypes, users, person: 'requester' };
+
+  async function reloadMine() {
+    const ft = await getTasks();
+    mine = ft.filter(x => x.type === 'task' && responsibleOf(x) === currentUser.id);
+  }
+
+  async function openDetail(id) {
+    // Refresh tasks from store (may have been modified)
+    const fresh = await getTasks();
+    const t = fresh.find(x => x.id === id);
+    if (!t) return;
+    const { openTaskDetail } = await import('./modals.js');
+    openTaskDetail(t, async () => {
+      await reloadMine();
+      render();
+    });
+  }
+
+  function render() {
+    if (view === 'kanban') renderBoard();
+    else renderGrid();
+  }
+
+  function renderBoard() {
+    const board = document.getElementById('tasks-board');
+    if (!board) return;
+    updateCounts();
+    const { hidden } = renderKanban(board, filtered(), {
+      ...cardCtx,
+      days: kanbanDays,
+      onOpen: openDetail,
+      onMove: moveTask,
+    });
+    // Para ninguém achar que as tarefas sumiram
+    document.getElementById('kb-hidden').textContent = !hidden ? ''
+      : hidden === 1 ? '1 tarefa mais antiga não aparece.' : `${hidden} tarefas mais antigas não aparecem.`;
+  }
+
+  // Kanban: mudar o status de uma tarefa (arrastar, "Mover" ou Alt+←/→)
+  async function moveTask(id, status, { focus = false } = {}) {
+    const task = mine.find(t => t.id === id);
+    if (!task || task.status === status) return;
+
+    let fields = { status };
+    if (status === 'Concluído') {
+      // Concluir exige horas (como no detalhe): sem horas, abre o detalhe para registrar
+      const hours = timerHoursFor(id)?.hours ?? task.hoursInvested;
+      if (!(hours > 0)) {
+        showToast(`Para concluir "${escHtml(task.name)}", registre as horas investidas nos detalhes da tarefa.`, 'info', { duration: 7000 });
+        openDetail(id);
+        return;
+      }
+      commitTimerIfActive(id);   // o tempo do timer é gravado antes de sair de "Em Andamento"
+      const today = todayISO();
+      fields = { status, startDate: task.startDate || today, endDate: task.endDate || today, completionPercent: 100 };
+    } else if (task.status === 'Concluído') {
+      fields.endDate = null;     // deixou de estar concluída
+    }
+
+    const before = { ...task };
+    Object.assign(task, fields, { statusChangedAt: new Date().toISOString() });   // vai para o topo da coluna
+    renderBoard();
+    if (focus) focusCard(document.getElementById('tasks-board'), id);
+
+    try {
+      await updateTask(id, fields);
+      showToast(`"${escHtml(task.name)}" agora está em ${escHtml(status)}.`, 'success');
+    } catch (err) {
+      [...Object.keys(fields), 'statusChangedAt'].forEach(k => { task[k] = before[k]; });
+      renderBoard();
+      if (focus) focusCard(document.getElementById('tasks-board'), id);
+      showToast(`Não foi possível mover a tarefa: ${escHtml(err.message)}`, 'error');
+    }
   }
 
   function renderGrid() {
@@ -98,26 +183,38 @@ export async function initTasks(container) {
           <div class="empty-title">Nenhuma tarefa encontrada</div>
           <div class="empty-desc">Altere os filtros ou crie uma nova tarefa.</div>
         </div>`,
-      async onOpen(id) {
-        // Refresh tasks from store (may have been modified)
-        const fresh = await getTasks();
-        const t = fresh.find(x => x.id === id);
-        if (!t) return;
-        const { openTaskDetail } = await import('./modals.js');
-        openTaskDetail(t, async () => {
-          // Refresh mine list
-          const ft = await getTasks();
-          mine = ft.filter(x => x.type === 'task' && responsibleOf(x) === currentUser.id);
-          renderGrid();
-        });
-      },
+      onOpen: openDetail,
     });
+  }
+
+  // Lista ↔ Kanban (sem buscar os dados de novo)
+  function applyView() {
+    container.querySelectorAll('.tasks-view-btn').forEach(b => setPressed(b, b.dataset.view === view));
+    document.getElementById('tasks-grid').hidden  = view !== 'list';
+    document.getElementById('tasks-board').hidden = view !== 'kanban';
+    // Kanban: sem abas (as colunas já separam por status), sem busca e sem ordenação
+    ['.status-tabs', '.search-bar', '.tasks-sort-label', '.tasks-sort-buttons']
+      .forEach(sel => { container.querySelector(sel).hidden = view === 'kanban'; });
+    container.querySelector('.kb-filter').hidden = view !== 'kanban';   // o único filtro do Kanban
+    container.querySelector('.kb-hidden').hidden = view !== 'kanban';
+    renderSortButtons();
+    render();
   }
 
   const cnt = counts();
 
   container.innerHTML = `
     <div class="tasks-toolbar">
+      <div class="tasks-view-toggle" role="group" aria-label="Visualização">
+        <button type="button" class="tasks-view-btn" data-view="list" aria-pressed="false" title="Ver em lista">
+          <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16" aria-hidden="true"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg>
+          Lista
+        </button>
+        <button type="button" class="tasks-view-btn" data-view="kanban" aria-pressed="false" title="Ver em Kanban (colunas por status)">
+          <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16" aria-hidden="true"><path d="M4 4h4v16H4zm6 0h4v10h-4zm6 0h4v13h-4z"/></svg>
+          Kanban
+        </button>
+      </div>
       <div class="status-tabs">
         <button type="button" class="status-tab active" data-status="Todas" aria-pressed="true">
           Todas <span class="badge badge-count" id="cnt-all">${cnt.Todas}</span>
@@ -151,12 +248,16 @@ export async function initTasks(container) {
     </div>
 
     <div class="tasks-sort-toolbar">
+      <label class="kb-filter" hidden>
+        Últimos
+        <input type="number" class="form-input kb-days" id="kb-days" min="1" max="366" step="1" value="${kanbanDays}"
+          aria-label="Mostrar tarefas que mudaram de status nos últimos dias" />
+        dias
+      </label>
+      <span class="kb-hidden" id="kb-hidden" role="status" hidden></span>
       <span class="tasks-sort-label">Ordenar por:</span>
       <div class="tasks-sort-buttons">
-        <button type="button" class="sort-button active" data-sort="status" aria-pressed="true">Status</button>
-        <button type="button" class="sort-button" data-sort="priority" aria-pressed="false">Prioridade</button>
-        <button type="button" class="sort-button" data-sort="deadline" aria-pressed="false">Prazo</button>
-        <button type="button" class="sort-button" data-sort="requesterId" aria-pressed="false">Solicitante</button>
+        ${Object.keys(SORTS).map(by => `<button type="button" class="sort-button" data-sort="${by}" aria-pressed="false"></button>`).join('')}
       </div>
       <div class="sort-help-wrap">
         <button type="button" class="sort-help-button" aria-label="Explicação dos ícones do card" aria-expanded="false">?</button>
@@ -175,32 +276,52 @@ export async function initTasks(container) {
     </div>
 
     <div class="tasks-grid" id="tasks-grid"></div>
+    <div class="kb-board" id="tasks-board" hidden></div>
   `;
 
-  renderGrid();
+  applyView();
+
+  // Kanban: "últimos X dias" — aplica ao digitar um número válido; inválido volta ao último ao sair do campo
+  const daysInput = document.getElementById('kb-days');
+  daysInput.addEventListener('input', () => {
+    const n = Number(daysInput.value);
+    if (!daysInput.value.trim() || !validDays(n) || n === kanbanDays) return;
+    kanbanDays = n;
+    setKanbanDays(currentUser.id, n);
+    renderBoard();
+  });
+  daysInput.addEventListener('change', () => {
+    if (!validDays(Number(daysInput.value))) daysInput.value = kanbanDays;
+  });
+
+  container.querySelectorAll('.tasks-view-btn').forEach(button => {
+    button.addEventListener('click', () => {
+      if (view === button.dataset.view) return;
+      view = button.dataset.view;
+      setSessionView(currentUser.id, view);   // vale enquanto o app estiver aberto
+      applyView();
+    });
+  });
 
   // Tab switching
   container.querySelectorAll('.status-tab').forEach(tab => {
     tab.addEventListener('click', () => {
       container.querySelectorAll('.status-tab').forEach(t => setPressed(t, t === tab));
       activeStatus = tab.dataset.status;
-      if (activeStatus !== 'Todas' && sortBy === 'status') {
-        sortBy = 'priority';
-      }
-      container.querySelectorAll('.sort-button').forEach(sortButton => {
-        setPressed(sortButton, sortButton.dataset.sort === sortBy);
-        sortButton.classList.toggle('hidden', sortButton.dataset.sort === 'status' && activeStatus !== 'Todas');
-      });
-      renderGrid();
+      // Numa aba de um status só, ordenar por status não faz sentido
+      if (activeStatus !== 'Todas' && sort.by === 'status') sort = { by: 'priority', dir: defaultDir('priority') };
+      renderSortButtons();
+      render();
     });
   });
 
   container.querySelectorAll('.sort-button').forEach(sortButton => {
     sortButton.addEventListener('click', () => {
       if (sortButton.disabled) return;
-      sortBy = sortButton.dataset.sort;
-      container.querySelectorAll('.sort-button').forEach(button => setPressed(button, button === sortButton));
-      renderGrid();
+      sort = nextSort(sort, sortButton.dataset.sort);   // de novo no ativo: inverte
+      saveSort(currentUser.id, sort);
+      renderSortButtons();
+      render();
     });
   });
 
@@ -230,10 +351,15 @@ export async function initTasks(container) {
   // Search & filter
   document.getElementById('search-input').addEventListener('input', e => {
     searchText = e.target.value;
-    renderGrid();
+    render();
   });
   document.getElementById('filter-col').addEventListener('change', e => {
     searchCol = e.target.value;
-    renderGrid();
+    render();
   });
+}
+
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }

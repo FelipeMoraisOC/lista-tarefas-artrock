@@ -16,8 +16,10 @@
 // - estado salvo localmente a cada segundo → recarregar não perde tempo;
 // - app fechado com o timer rodando → ao reabrir, credita até o último
 //   segundo registrado e pausa;
-// - computador suspenso (5+ min sem batimento) → pausa e credita só até
-//   antes da suspensão;
+// - computador suspenso (5+ min sem batimento) → o tempo suspenso conta e
+//   o timer segue rodando; um aviso mostra quanto foi, para corrigir se preciso;
+// - parada automática (Configurações, desligada por padrão) → pausa sozinho
+//   no horário escolhido, mesmo que o computador esteja suspenso nessa hora;
 // - gravações não confirmadas (offline) ficam pendentes e são refeitas.
 //
 // Horas por dia: cada gravação também soma o tempo novo em `dailyHours`
@@ -38,6 +40,8 @@ const DRAG_START_PX  = 5;
 const ADD_MINUTES    = [5, 10, 15, 30];
 const STORAGE_PREFIX = 'artrock:timer:';
 const ENABLED_PREFIX = 'artrock:timer-enabled:';
+const AUTOSTOP_PREFIX = 'artrock:timer-autostop:';
+const AUTOSTOP_DEFAULT = { enabled: false, time: '17:30' };
 
 const toSec   = h => Math.round((h ?? 0) * 3600);
 const toHours = s => Math.round((s / 3600) * 1e6) / 1e6;
@@ -86,6 +90,7 @@ let staleDom     = false;     // dados mudaram durante um arraste → renderizar
 let menu         = null;
 let menuFor      = null;   // tarefa do menu aberto (o foco volta para ela)
 let savedHooks   = {};      // para reativar o timer pelas Configurações
+let autoStop     = AUTOSTOP_DEFAULT;   // parada automática do usuário logado
 
 const panel    = () => document.getElementById('task-timer');
 const isActive = id => st.running && st.activeId === id;
@@ -322,6 +327,7 @@ function completeTask(taskId) {
     startDate: task.startDate ?? null,
     endDate: task.endDate ?? null,
     completionPercent: task.completionPercent ?? 0,
+    statusChangedAt: task.statusChangedAt ?? null,   // "Desfazer" devolve a hora anterior
   };
   const today = todayISO();
 
@@ -330,6 +336,7 @@ function completeTask(taskId) {
     startDate: task.startDate || today,
     endDate: task.endDate || today,
     completionPercent: 100,
+    statusChangedAt: new Date().toISOString(),       // ordem do Kanban (valor absoluto: reenvio não muda)
   });
 
   order = order.filter(id => id !== taskId);
@@ -444,10 +451,16 @@ function tick() {
       // Relógio do sistema voltou: mantém o total e recomeça o trecho
       st.baseSec  = liveSec(st.lastBeat);
       st.segStart = now;
-    } else if (now - st.lastBeat > SLEEP_GAP_MS) {
-      const since = st.lastBeat;
-      const name  = pauseAt(since);
-      showToast(`Timer de "${esc(name)}" pausado: o computador ficou inativo. Tempo registrado até ${hhmm(since)}.`, 'info', { duration: 9000 });
+    } else {
+      const stopAt = autoStopCrossed(st.lastBeat, now);
+      if (stopAt !== null) {
+        // Passou do horário da parada automática (com o app aberto ou suspenso)
+        const name = pauseAt(stopAt);
+        showToast(`Timer de "${esc(name)}" pausado automaticamente às ${autoStop.time} (Configurações). O tempo foi registrado até esse horário.`, 'info', { duration: 9000 });
+      } else if (now - st.lastBeat > SLEEP_GAP_MS) {
+        // Computador suspenso: o tempo conta (o trecho continua aberto) — só avisa
+        showToast(`O computador ficou suspenso por ${gapText(now - st.lastBeat)} e o timer de "${esc(st.activeName)}" continuou contando. Se você não estava trabalhando nela, corrija as horas nos detalhes da tarefa.`, 'info', { duration: 12000 });
+      }
     }
     if (st.running) {
       st.lastBeat = now;
@@ -463,6 +476,24 @@ function tick() {
   tickListeners.forEach(cb => {
     try { cb(); } catch (err) { console.error('[timer] tick listener', err); }
   });
+}
+
+// "40 min" / "14 h 05 min"
+function gapText(ms) {
+  const min = Math.round(ms / 60000);
+  const h = Math.floor(min / 60);
+  return h ? `${h} h ${String(min % 60).padStart(2, '0')} min` : `${min} min`;
+}
+
+// Horário da parada automática cruzado entre `from` e `to`? → instante (ms) ou null.
+// Iniciar o timer depois do horário não pausa no mesmo dia (from já passou dele).
+function autoStopCrossed(from, to) {
+  if (!autoStop.enabled) return null;
+  const [h, m] = autoStop.time.split(':').map(Number);
+  const stop = new Date(to);
+  stop.setHours(h, m, 0, 0);
+  if (stop.getTime() > to) stop.setDate(stop.getDate() - 1);   // o mais recente até `to`
+  return from < stop.getTime() ? stop.getTime() : null;
 }
 
 // ── Render ────────────────────────────────────────────────
@@ -537,8 +568,10 @@ function onPointerMove(e) {
     drag.item.classList.add('is-dragged');
     drag.rects   = drag.items.map(el => el.getBoundingClientRect());
     drag.slot    = drag.rects.length > 1 ? drag.rects[1].top - drag.rects[0].top : drag.rects[0].height;
-    // Concluir: ponteiro acima da borda de baixo da zona "Solte para concluir"
-    drag.doneLine = panel().querySelector('.tt-done-zone').getBoundingClientRect().bottom;
+    // Concluir: ponteiro na metade de cima da zona "Solte para concluir" — soltar
+    // logo acima da lista (para pôr a tarefa no topo) nunca conclui sem querer
+    const zone = panel().querySelector('.tt-done-zone').getBoundingClientRect();
+    drag.doneLine = zone.top + zone.height / 2;
     closeMenu();
   }
 
@@ -746,6 +779,7 @@ export async function initTaskTimer(currentUser, hookFns = {}) {
   if (!isTimerEnabled(currentUser.id)) return;   // desativado nas Configurações
 
   user  = currentUser;
+  autoStop = getAutoStop(currentUser.id);
   hooks = hookFns;
   load();
   bindPanel();
@@ -782,6 +816,7 @@ export function teardownTaskTimer() {
   pending = {};
   existing = new Set();
   byId = new Map();
+  autoStop = AUTOSTOP_DEFAULT;
   known.clear();
   tickListeners.clear();
   reloadSeq++;
@@ -813,6 +848,25 @@ export function isTimerEnabled(userId) {
   } catch {
     return true;
   }
+}
+
+// Parada automática (por usuário, neste computador): { enabled, time: 'HH:MM' }
+export function getAutoStop(userId) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(`${AUTOSTOP_PREFIX}${userId}`) ?? 'null');
+    if (saved && /^([01]\d|2[0-3]):[0-5]\d$/.test(saved.time)) return { enabled: !!saved.enabled, time: saved.time };
+  } catch { /* corrompido: padrão */ }
+  return { ...AUTOSTOP_DEFAULT };
+}
+
+export function setAutoStop(userId, { enabled, time }) {
+  const cur = getAutoStop(userId);
+  const next = { enabled: !!enabled, time: /^([01]\d|2[0-3]):[0-5]\d$/.test(time ?? '') ? time : cur.time };
+  try {
+    localStorage.setItem(`${AUTOSTOP_PREFIX}${userId}`, JSON.stringify(next));
+  } catch { /* sem storage: vale só nesta sessão */ }
+  if (user?.id === userId) autoStop = next;
+  return next;
 }
 
 export async function setTimerEnabled(currentUser, enabled) {

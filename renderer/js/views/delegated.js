@@ -7,18 +7,28 @@ import { getTasks, getUsers, getCategories, getActivityTypes, getCurrentUser } f
 import { createTaskFilter, applyFilters } from '../components/task-filter.js';
 import { renderTaskCards } from '../components/task-card.js';
 import { setPressed } from '../components/a11y.js';
+import { openCreateTask, openTaskDetail, icon } from './modals.js';
 
 export async function initDelegated(container) {
   const [allTasks, users, categories, activityTypes, currentUser] = await Promise.all([
     getTasks(), getUsers(), getCategories(), getActivityTypes(), getCurrentUser(),
   ]);
 
-  let delegated = allTasks.filter(t =>
+  const isDelegated = t =>
     t.type === 'task' &&
     t.createdById === currentUser.id &&
     t.responsibleId &&
-    t.responsibleId !== currentUser.id
-  );
+    t.responsibleId !== currentUser.id;
+
+  let delegated = allTasks.filter(isDelegated);
+
+  // Depois de salvar (detalhe ou nova tarefa): dados novos, filtros limpos
+  async function reload() {
+    delegated = (await getTasks()).filter(isDelegated);
+    filterPanel.clear();
+    filters = {};
+    renderList();
+  }
 
   let filters = {};
   let sortBy  = 'deadline';
@@ -65,19 +75,7 @@ export async function initDelegated(container) {
         const fresh = await getTasks();
         const t = fresh.find(x => x.id === id);
         if (!t) return;
-        const { openTaskDetail } = await import('./modals.js');
-        openTaskDetail(t, async () => {
-          const ft = await getTasks();
-          delegated = ft.filter(x =>
-            x.type === 'task' &&
-            x.createdById === currentUser.id &&
-            x.responsibleId &&
-            x.responsibleId !== currentUser.id
-          );
-          filterPanel.clear();
-          filters = {};
-          renderList();
-        });
+        openTaskDetail(t, reload);
       },
     });
   }
@@ -88,9 +86,12 @@ export async function initDelegated(container) {
       <div class="deleg-sidebar" id="deleg-sidebar"></div>
       <div class="deleg-main">
         <div class="deleg-toolbar">
-          <span class="deleg-toolbar-count">
-            Tarefas delegadas: <strong id="deleg-count">${delegated.length}</strong>
-          </span>
+          <div class="deleg-toolbar-left">
+            <button type="button" class="btn btn-primary btn-sm" id="deleg-new">${icon('plus', 15)} Nova tarefa delegada</button>
+            <span class="deleg-toolbar-count">
+              Tarefas delegadas: <strong id="deleg-count">${delegated.length}</strong>
+            </span>
+          </div>
           <div class="deleg-sort">
             <span class="tasks-sort-label">Ordenar por:</span>
             <div class="tasks-sort-buttons">
@@ -137,6 +138,11 @@ export async function initDelegated(container) {
     },
   });
   document.getElementById('deleg-sidebar').appendChild(filterPanel);
+
+  // Nova tarefa delegada (substitui o "Nova Tarefa" do topo nesta tela)
+  document.getElementById('deleg-new').addEventListener('click', () => {
+    openCreateTask(reload, null, null, { delegate: true });
+  });
 
   // ── Sort buttons
   container.querySelectorAll('.deleg-sort .sort-button[data-sort]').forEach(btn => {

@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 const fs   = require('fs');
 const { initAutoUpdater } = require('./updater');
+const { guardWindow, registerLinkHandlers } = require('./links');
 
 const IS_DEV  = process.argv.includes('--dev');
 
@@ -42,6 +43,9 @@ function createWindow() {
 
   win.once('ready-to-show', () => win.show());
 
+  // Links externos nunca abrem dentro do app (ver links.js)
+  guardWindow(win);
+
   // Antes de fechar, dá ao renderer a chance de salvar o timer no Firebase.
   // Se ele não responder a tempo, fecha mesmo assim (o timer se recupera
   // pelo que ficou salvo localmente na próxima abertura).
@@ -70,6 +74,7 @@ function createWindow() {
 
 // ── App lifecycle ─────────────────────────────────────────
 app.whenReady().then(() => {
+  registerLinkHandlers(ipcMain);
   createWindow();
   initAutoUpdater();
 });

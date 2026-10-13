@@ -28,8 +28,9 @@ Interface 100% em **português (pt-BR)**.
 ```
 lista-tarefas-artrock/
 ├── main.js                    # Electron main process, BrowserWindow, auto-updater init
-├── preload.js                 # Ponte mínima (contextBridge): window.appLifecycle.onBeforeClose
+├── preload.js                 # Ponte mínima (contextBridge): window.appLifecycle.onBeforeClose + window.appLinks
 ├── updater.js                 # Auto-update via electron-updater
+├── links.js                   # Links externos: bloqueia navegação/novas janelas, lista navegadores (registro do Windows), abre o link
 ├── vite.config.js             # Vite config (root: renderer, output: dist-renderer)
 ├── vitest.config.mjs          # Testes: aliases firebase/* → tests/fakes, jsdom, cobertura
 ├── tests/                     # Testes automatizados (ver seção "Testes Automatizados")
@@ -54,13 +55,15 @@ lista-tarefas-artrock/
         ├── firebase.js        # Firebase init, exports db e auth, offline persistence
         ├── store.js           # Camada de dados: CRUD Firestore, cache, funções admin
         ├── utils.js           # showToast, generateId, formatDate, isOverdue, todayISO, localDayISO
+        ├── task-sort.js       # Ordenação das tarefas (critério + direção, vazios por último), lembrada por usuário — Minhas Tarefas/Kanban
         ├── team-hours.js      # Dashboard Equipe: horas por tarefa × dia, filtros, agregação, indicadores (puro)
         ├── team-charts.js     # Dashboard Equipe: definições dos gráficos (padrão e personalizados) → modelo
         ├── team-dashboard-state.js # Dashboard Equipe: filtro macro × filtro de cada gráfico, localStorage (puro)
         ├── views/
         │   ├── dashboard.js   # Stats, listas em andamento/prazos, gráficos pie+bar
-        │   ├── tasks.js       # Minhas Tarefas: grid, tabs de status, busca, ordenação
-        │   ├── delegated.js   # Tarefas Delegadas: filtro lateral + grid
+        │   ├── tasks.js       # Minhas Tarefas: controlador (busca, ordenação, dados) + interruptor Lista ↔ Kanban
+        │   ├── tasks-kanban.js # Minhas Tarefas em Kanban: colunas por status, arrastar/"Mover"/Alt+←→ muda o status
+        │   ├── delegated.js   # Tarefas Delegadas: filtro lateral + grid + "Nova tarefa delegada"
         │   ├── admin.js       # Admin: CRUD tipos de atividade + categorias
         │   ├── users.js       # Admin: gestão de usuários (criar/editar)
         │   ├── settings.js    # Configurações: perfil, timer, PRESET Dashboard Equipe (admin), recarregar, sair
@@ -70,6 +73,7 @@ lista-tarefas-artrock/
         └── components/
             ├── chart.js       # Wrappers Chart.js (pie e bar) + renderChartModel (Dashboard Equipe)
             ├── popover.js     # Painel suspenso (um por vez, Esc/clique fora fecham, Tab preso)
+            ├── external-links.js # Clique em link externo → pergunta "Abrir no navegador X?" → window.appLinks.open
             ├── markdown.js    # Wrapper marked.js
             ├── editor.js      # Wrapper EasyMDE
             ├── searchable-select.js  # Dropdown com busca
@@ -88,7 +92,7 @@ lista-tarefas-artrock/
 | Collection | Leitura | Escrita | Notas |
 |---|---|---|---|
 | `sectors` | Autenticado | Ninguém | Somente leitura |
-| `users` | Autenticado | Admin (setor s4) | Perfis de usuário |
+| `users` | Autenticado | Admin (setor s4) | Perfis de usuário e solicitantes externos (`external: true`) |
 | `activityTypes` | Autenticado | Admin | Tipos de atividade |
 | `categories` | Autenticado | Admin | Categorias |
 | `tasks` | Autenticado | Criador (createdById) | Tarefas e subtarefas |
@@ -99,11 +103,13 @@ lista-tarefas-artrock/
 id, type ("task"|"subtask"), parentId, status ("Para Fazer"|"Em Andamento"|"Concluido"),
 name, description (Markdown), activityTypeId, categoryId, requesterId, responsibleId,
 deadline, priority ("Alta"|"Media"|"Baixa"), startDate, endDate, completionPercent (0-100),
-hoursInvested, dailyHours {"AAAA-MM-DD": horas}, createdById, createdAt, updatedAt,
+hoursInvested, dailyHours {"AAAA-MM-DD": horas}, createdById, createdAt, updatedAt, statusChangedAt,
 checklist [{id, text, done}], comments [{id, userId, text, createdAt, isSystem?}]
 ```
 
 - `dailyHours`: registro diário gravado **só pelo timer** (dia local, valor absoluto do dia, via caminho `dailyHours.<dia>`). O detalhe da tarefa não envia esse campo. Horas sem registro (antigas/digitadas) são divididas entre início e conclusão em `team-hours.js`.
+- `statusChangedAt`: quando a tarefa entrou no status atual (ordem do Kanban, mais recente no topo). Controlado pelo store: `createTask` = criação; `updateTask` grava só se o status mudou de fato (ignora o valor vindo da cópia do detalhe). O timer grava ao concluir e o "Desfazer" devolve o anterior. Tarefas antigas sem o campo usam `updatedAt`.
+- Solicitante externo (`users/ext-…`): só `{ id, name, initials, external: true }` — sem email, UID, cargo nem setor. Pode ser **solicitante**, nunca responsável (`systemUsers()` em store.js filtra os pickers). Vira usuário do sistema com `promoteExternalUser()`: num lote, cria `users/{uid}`, troca o id antigo nas tarefas (requesterId/responsibleId/createdById) e apaga o externo.
 - Usuário (`users/{uid}`) pode ter `teamDashboard: { defaultDays: 7|14|30, customCharts: [...], presets: [{id, name, savedAt, state, customCharts}] }` — preferências da Dashboard Equipe (só admins usam; as regras já permitem admin escrever em `users`).
 
 ### Setores
@@ -131,18 +137,18 @@ checklist [{id, text, done}], comments [{id, userId, text, createdAt, isSystem?}
 
 1. **Autenticação** — Login com email/senha (Firebase Auth), logout, reset de senha
 2. **Dashboard** — Stats (Para Fazer, Em Andamento, Concluídas + horas), listas de tarefas em andamento e próximos prazos, gráficos pie (horas/categoria) e bar (horas/dia últimos 14 dias)
-3. **Minhas Tarefas** — Grid com tabs de status, busca por coluna, ordenação multi-critério, indicador de draft
-4. **Tarefas Delegadas** — Tarefas criadas pelo usuário mas atribuídas a outros, com painel de filtros (datas, status, prioridade, solicitante, tipo, categoria)
+3. **Minhas Tarefas** — Lista (grid com tabs de status) ou **Kanban** (colunas Para Fazer / Em Andamento / Concluído, **sem busca nem ordenação**: mudança de status mais recente no topo; **único filtro "Últimos X dias"** pela data da mudança de status, em todas as colunas, padrão 30, lembrado em `artrock:kanban-days:<uid>`, com aviso de quantas ficaram de fora; arrastar, "Mover" ou Alt+←/→ muda o status; concluir sem horas abre o detalhe). Na lista: busca por coluna e ordenação (Status, Prioridade, Prazo, Solicitante, Última modificação) crescente/decrescente — clicar no ativo inverte; lembrada em `artrock:tasks-sort:<uid>`. Visualização inicial nas Configurações (`artrock:tasks-view:<uid>`); o interruptor da página vale enquanto o app está aberto. Indicador de draft
+4. **Tarefas Delegadas** — Tarefas criadas pelo usuário mas atribuídas a outros, com painel de filtros (datas, status, prioridade, solicitante, tipo, categoria). Botão próprio **"Nova tarefa delegada"** (o "Nova Tarefa" do topo some nessa tela): `openCreateTask(…, { delegate: true })` em dois passos — 1) para quem (uma ou mais pessoas do sistema, menos quem cria); 2) o formulário normal. Tipos/categorias = setores das pessoas escolhidas (`delegationSectorIds`, `typesForSectors`, `catsForTypeAndSectors` em store.js), **nunca Admin/Gestão**, TODOS sempre; nome do setor ao lado do tipo; "Mostrar todos os setores" libera os demais. Várias pessoas → uma tarefa independente para cada, num lote só (`createTasks`)
 5. **Criar Tarefa** — Modal com todos os campos, tipo/categoria filtrados por setor, picker de responsável com busca
-6. **Detalhe da Tarefa** — Edição inline do nome, editor Markdown para descrição com auto-save de draft (localStorage), checklist, comentários, subtarefas, exclusão com confirmação
+6. **Detalhe da Tarefa** — Edição inline do nome, editor Markdown para descrição com auto-save de draft (localStorage), checklist, comentários, subtarefas, **Duplicar** (acima de Excluir; também no modo visualização: abre `openCreateTask(…, { prefill })` sem início/conclusão/horas/%, status Para Fazer, checklist desmarcado; pede para salvar antes se houver alterações), exclusão com confirmação
 7. **Subtarefas** — Herdam tipo/categoria do pai, validação de horas ≤ pai
 8. **Admin: Tipos de Atividade** — CRUD com setores, proteção de integridade
-9. **Admin: Categorias** — CRUD com tipo de atividade e setores, proteção de integridade
-10. **Admin: Usuários** — Criar/editar usuários (UID Firebase, email, nome, iniciais, cargo, setores)
+9. **Admin: Categorias** — CRUD com tipo de atividade e setores, proteção de integridade. Os filtros de setor e uso valem para as duas abas e continuam ao trocar de aba (o de tipo fica guardado para Categorias); só a busca por nome é limpa
+10. **Admin: Usuários** — Criar/editar usuários do sistema (UID Firebase, email, nome, iniciais, cargo, setores) e solicitantes externos (só nome e iniciais); um externo pode virar usuário do sistema pelo Editar
 11. **Auto-update** — Verifica GitHub Releases, download silencioso, dialog para reiniciar
 12. **Backlog** — Setores → tipos de atividade → tabela de tarefas; criação com setor e sem responsável
-13. **Timer (menu lateral)** — Tarefas "Em Andamento" do usuário; a do topo conta tempo. Arrastar reordena/troca a ativa, arrastar acima da lista conclui (com Desfazer), botão direito adiciona 5/10/15/30 min. Pode ser desativado nas Configurações (preferência por usuário no localStorage)
-14. **Configurações** — Aberta pelo usuário no topo do menu: perfil, timer on/off, PRESET Dashboard Equipe (admin: 7/14/30 dias), recarregar a aplicação e sair da conta
+13. **Timer (menu lateral)** — Tarefas "Em Andamento" do usuário; a do topo conta tempo. Arrastar reordena/troca a ativa, arrastar até a metade de cima da zona "Concluir" conclui (com Desfazer), botão direito adiciona 5/10/15/30 min. Computador suspenso: o tempo conta e um aviso mostra quanto foi. Parada automática opcional num horário (desligada por padrão). Pode ser desativado nas Configurações (preferências por usuário no localStorage)
+14. **Configurações** — Aberta pelo usuário no topo do menu: perfil, timer on/off, parada automática do timer (horário), visualização inicial de Minhas Tarefas (Lista/Kanban), navegador para abrir links, PRESET Dashboard Equipe (admin: 7/14/30 dias), recarregar a aplicação e sair da conta
 15. **Dashboard Equipe (admin)** — Para onde vai o tempo da equipe. Filtro macro de período (últimos N dias ou de–até) com Aplicar/Resetar; indicadores; 6 gráficos padrão (dia×setor, setor, tipo, categoria×dia de um setor, pessoa, ranking de categorias); gráficos personalizados (pizza/barras: criar, editar, duplicar, excluir); presets nomeados; exportar PDF/Excel. Cada gráfico tem filtro próprio (painel suspenso) que só afeta ele; aplicar/resetar o macro troca **só o período** de todos. Estado de trabalho no localStorage (`artrock:team-dash:<uid>`); gráficos personalizados, presets e PRESET padrão na conta (`users/{uid}.teamDashboard`)
 
 ---
@@ -161,7 +167,8 @@ checklist [{id, text, done}], comments [{id, userId, text, createdAt, isSystem?}
 - Editores EasyMDE destruídos via `destroyAllEditors()` ao fechar modais.
 - Offline persistence habilitado via `enableIndexedDbPersistence`.
 - Escritas em tarefas disparam `window` event `tasks-changed` (store.js) — o timer escuta para recarregar.
-- Timer: `hoursInvested` é a fonte da verdade; gravações sempre com valor **absoluto** (idempotentes). Estado local em `localStorage` (`artrock:timer:<uid>`). Grava no Firebase só ao pausar, trocar a ativa, concluir, adicionar tempo, salvar/fechar o detalhe, sair e fechar o app.
+- Timer: `hoursInvested` é a fonte da verdade; gravações sempre com valor **absoluto** (idempotentes). Estado local em `localStorage` (`artrock:timer:<uid>`). Suspensão (5+ min sem batimento) **não** pausa: o trecho continua e só há aviso. Parada automática em `artrock:timer-autostop:<uid>` (`{ enabled, time }`): pausa quando o horário é cruzado entre dois batimentos (`autoStopCrossed`), creditando até o horário; o app fechado continua creditando só até o último batimento. Grava no Firebase só ao pausar, trocar a ativa, concluir, adicionar tempo, salvar/fechar o detalhe, sair e fechar o app.
+- Links externos: nada abre dentro do app. `links.js` (main) nega novas janelas e navegação para fora da tela e manda `link:open-request`; `components/external-links.js` intercepta cliques em `a[href]` (menos `#…`) e pergunta antes de abrir (sobreposição própria, Esc não fecha o modal de baixo). Só `http`, `https` e `mailto`. Navegador escolhido por usuário no localStorage (`artrock:link-browser:<uid>`); some do Windows → abre no padrão e avisa. **Todo arquivo novo do processo principal precisa entrar em `build.files` do package.json** (há teste para isso).
 - Fechar a janela: `main.js` segura o `close`, envia `app:before-close`, o renderer grava o timer e responde `app:close-ready` (limite de 4s).
 
 ---

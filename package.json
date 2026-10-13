@@ -25,6 +25,7 @@
       "main.js",
       "preload.js",
       "updater.js",
+      "links.js",
       "dist-renderer/**/*",
       "node_modules/**/*",
       "package.json"

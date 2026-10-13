@@ -1079,6 +1079,13 @@ input[type="range"].completion-slider.is-complete {
   color: var(--white);
 }
 
+/* Direção da ordenação no botão ativo (▲ crescente / ▼ decrescente) */
+.sort-dir {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: var(--fs-meta);
+}
+
 .sort-help-wrap {
   position: relative;
   margin-left: auto;
@@ -3563,6 +3570,128 @@ select.tc-input {
   gap: 4px;
 }
 
+.deleg-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+/* ── Nova tarefa delegada (modal em dois passos) ─────────── */
+.dl-step[hidden],
+.dl-person[hidden] {
+  display: none;
+}
+
+.dl-title {
+  font-size: var(--fs-heading);
+  font-weight: 700;
+  color: var(--tc-text);
+}
+
+.dl-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px;
+  color: var(--tc-text);
+}
+
+.dl-help {
+  margin: 0;
+  font-size: var(--fs-ui);
+  color: var(--text-2);
+}
+
+.dl-body .tc-resp-search {
+  width: 100%;
+}
+
+.dl-people {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  max-height: min(340px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.dl-person {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.dl-person:hover {
+  background: var(--tc-btn-hover);
+}
+
+.dl-person:has(input:checked) {
+  background: var(--selected-tint);
+}
+
+.dl-person input {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--selected);
+}
+
+.dl-person .tc-avatar {
+  width: 32px;
+  height: 32px;
+}
+
+.dl-person-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dl-person-name {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--tc-text);
+}
+
+.dl-person-meta {
+  font-size: var(--fs-meta);
+  color: var(--tc-muted);
+}
+
+/* "Mostrar todos os setores" ao lado de tipo e categoria */
+.tc-all-sectors {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--tc-text);
+  cursor: pointer;
+}
+
+.tc-all-sectors input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--selected);
+}
+
+/* "Para: …" com muitas pessoas não estoura o rodapé */
+#dl-back {
+  max-width: min(420px, 60vw);
+}
+
+#dl-back-names {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ── Backlog ─────────────────────────────────────────────── */
 .bl-section {
   margin-bottom: 22px;
@@ -3830,7 +3959,7 @@ select.tc-input {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 20px);   /* longe da lista: soltar no topo não conclui sem querer */
   height: 48px;
   display: flex;
   align-items: center;
@@ -5008,4 +5137,309 @@ body.dev-mode .dev-only { display: block; }
   accent-color: var(--action);
   width: 16px;
   height: 16px;
+}
+
+
+/* ── Usuários: solicitante externo (views/users.js) ── */
+.badge-external {
+  background: var(--gray-100);
+  color: var(--text-2);
+  border: 1px dashed var(--border-input);
+  font-weight: 600;
+}
+
+.uf-kind {
+  border: 0;
+  padding: 0;
+  margin: 0 0 18px;
+  min-width: 0;
+}
+
+.uf-kind legend {
+  margin-bottom: 8px;
+}
+
+.uf-kind-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-body);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.uf-kind-option:has(input:checked) {
+  border-color: var(--selected);
+  background: var(--selected-tint);
+}
+
+.uf-kind-option input {
+  margin-top: 3px;
+  accent-color: var(--action);
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.uf-kind-option .tc-hint {
+  display: block;
+  margin-top: 2px;
+}
+
+.uf-promote-hint {
+  margin-top: 4px;
+  color: var(--text-2);
+}
+
+
+/* ── Links externos: "Abrir link" (components/external-links.js) ── */
+.lk-card {
+  width: 460px;
+}
+
+.lk-body {
+  padding: 16px;
+}
+
+.lk-question {
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.lk-url {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--gray-50);
+  font-family: var(--font-mono);
+  font-size: var(--fs-ui);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  max-height: 8rem;
+  overflow-y: auto;
+}
+
+/* Configurações: lista de navegadores */
+.set-select {
+  width: auto;
+  min-width: 14rem;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
+@container main (max-width: 640px) {
+  .set-row:has(.set-select) {
+    flex-wrap: wrap;
+  }
+
+  .set-select {
+    width: 100%;
+  }
+}
+
+/* Configurações: parada automática do timer (horário + interruptor) */
+.set-autostop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.set-time {
+  width: auto;
+  padding: 6px 8px;
+}
+
+.set-time:disabled {
+  opacity: .6;
+}
+
+
+
+/* ============================================================
+   MINHAS TAREFAS — LISTA ↔ KANBAN (views/tasks-kanban.js)
+   ============================================================ */
+
+/* `hidden` vale mesmo onde o componente define display */
+.tasks-grid[hidden],
+.status-tabs[hidden],
+.search-bar[hidden],
+.tasks-sort-label[hidden],
+.tasks-sort-buttons[hidden],
+.kb-filter[hidden],
+.kb-hidden[hidden],
+.kb-board[hidden] {
+  display: none !important;
+}
+
+/* Interruptor Lista | Kanban (mesmo visual das abas de status) */
+.tasks-view-toggle {
+  display: flex;
+  gap: 3px;
+  padding: 4px;
+  background: var(--gray-100);
+  border-radius: var(--r-md);
+}
+
+.tasks-view-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all var(--t);
+  white-space: nowrap;
+}
+
+.tasks-view-btn:hover:not(.active) {
+  color: var(--text);
+}
+
+.tasks-view-btn.active {
+  background: var(--white);
+  color: var(--selected);
+  box-shadow: var(--sh-xs);
+}
+
+/* Com o interruptor na mesma linha, a busca desce para a linha de baixo em vez de ficar espremida */
+.tasks-toolbar .search-bar {
+  min-width: min(100%, 20rem);
+}
+
+/* Quadro: três colunas lado a lado */
+.kb-board {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.kb-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  background: var(--gray-100);
+  border: 2px solid transparent;
+  border-radius: var(--r-lg);
+  transition: border-color var(--t), background var(--t);
+}
+
+.kb-col.is-over {
+  border-color: var(--selected);
+  border-style: dashed;
+  background: var(--selected-tint);
+}
+
+.kb-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px;
+}
+
+.kb-col-title {
+  font-size: var(--fs-heading);
+  font-weight: 700;
+  color: var(--text);
+}
+
+.kb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 3rem;
+}
+
+.kb-item {
+  position: relative;
+  cursor: grab;
+}
+
+.kb-item.is-dragging {
+  opacity: .45;
+}
+
+.kb-item .task-card {
+  padding-bottom: 40px;   /* espaço para o "Mover" */
+}
+
+.kb-actions {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+}
+
+.kb-move-btn {
+  padding: 3px 10px;
+  border: 1px solid var(--border-input);
+  border-radius: var(--r-sm);
+  background: var(--white);
+  color: var(--text-2);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kb-move-btn:hover,
+.kb-move-btn[aria-expanded="true"] {
+  border-color: var(--selected);
+  color: var(--selected);
+}
+
+.kb-move-pop {
+  right: 0;
+  width: auto;
+  min-width: 170px;
+  padding: 6px;
+}
+
+.kb-empty {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: var(--fs-ui);
+  color: var(--text-muted);
+}
+
+.kb-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.kb-days {
+  width: 5.2rem;
+  padding: 6px 8px;
+}
+
+.kb-hidden {
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+}
+
+/* Janela estreita / zoom alto: colunas uma abaixo da outra */
+@container main (max-width: 820px) {
+  .kb-board {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Detalhe da tarefa: Duplicar (acima de Excluir) */
+.tc-action-row {
+  margin-bottom: 10px;
 }

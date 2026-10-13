@@ -145,12 +145,62 @@ describe('Administração — Categorias', () => {
     expect(rowNames()).toEqual(['Correção de bug', 'Nova funcionalidade']);
   });
 
-  it('trocar de aba limpa os filtros', async () => {
+  it('trocar de aba limpa só a busca por nome (os nomes de tipos e categorias são outros)', async () => {
     typeInto($('#search-input', main), 'bug');
     await goToTab('types');
     expect($('#search-input', main).value).toBe('');
     expect($('#adm-type-filter', main).classList.contains('hidden')).toBe(true);
     expect(rowNames()).toHaveLength(4);
+  });
+
+  it('o filtro de setor continua aplicado ao trocar de aba, nos dois sentidos', async () => {
+    choose($('#adm-sector-filter', main), 's1');
+    expect(rowNames()).toEqual(['Correção de bug', 'Nova funcionalidade']);
+
+    await goToTab('types');
+    expect($('#adm-sector-filter', main).value).toBe('s1');
+    expect(rowNames()).toEqual(['Desenvolvimento']);
+
+    choose($('#adm-sector-filter', main), 's3');
+    expect(rowNames()).toEqual(['Prospecção']);
+    await goToTab('cats');
+    expect($('#adm-sector-filter', main).value).toBe('s3');
+    expect(rowNames()).toEqual(['Visita a cliente']);
+    expect($('#adm-clear', main).classList.contains('hidden')).toBe(false);
+  });
+
+  it('o filtro de uso também continua ao trocar de aba', async () => {
+    choose($('#adm-usage-filter', main), 'unused');
+    await goToTab('types');
+    expect($('#adm-usage-filter', main).value).toBe('unused');
+    expect(rowNames()).toHaveLength(4);   // nenhuma tarefa neste cenário: todos sem uso
+    choose($('#adm-usage-filter', main), 'used');
+    expect(rowNames()).toEqual([]);
+    await goToTab('cats');
+    expect($('#adm-usage-filter', main).value).toBe('used');
+    expect(rowNames()).toEqual([]);
+  });
+
+  it('o filtro por tipo fica guardado para quando voltar às Categorias (e não afeta os Tipos)', async () => {
+    choose($('#adm-type-filter', main), 'at-dev');
+    await goToTab('types');
+    expect(rowNames()).toHaveLength(4);
+    expect($('#adm-clear', main).classList.contains('hidden')).toBe(true);   // nada visível filtrando aqui
+    await goToTab('cats');
+    expect($('#adm-type-filter', main).value).toBe('at-dev');
+    expect(rowNames()).toEqual(['Correção de bug', 'Nova funcionalidade']);
+  });
+
+  it('"Limpar filtros" limpa tudo, inclusive o que vale para a outra aba', async () => {
+    choose($('#adm-type-filter', main), 'at-dev');
+    choose($('#adm-sector-filter', main), 's1');
+    click($('#adm-clear', main));
+    expect($('#adm-sector-filter', main).value).toBe('');
+    await goToTab('types');
+    expect(rowNames()).toHaveLength(4);
+    await goToTab('cats');
+    expect($('#adm-type-filter', main).value).toBe('');
+    expect(rowNames()).toHaveLength(5);
   });
 
   it('Nova Categoria: setores vêm antes e filtram os tipos de atividade', () => {

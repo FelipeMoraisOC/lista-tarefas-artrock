@@ -306,3 +306,30 @@ describe('Criar tarefa — filtrar e confirmar pelo teclado', () => {
     expect(text($('#mc-pick-resp'))).toBe(USERS.sales.name);
   });
 });
+
+describe('Criar tarefa — solicitante externo', () => {
+  const JOANA = { id: 'ext-joana', name: 'Joana Cliente', initials: 'JC', external: true };
+
+  beforeEach(() => {
+    seedWorld({ users: [...Object.values(USERS), JOANA] });
+    signInAs(me);
+  });
+
+  it('aparece como opção de Solicitante (marcado como externo) e é gravado na tarefa', async () => {
+    await openModal();
+    const opt = [...$('#fc-requester').options].find(o => o.value === JOANA.id);
+    expect(opt.textContent.trim()).toBe('Joana Cliente (externo)');
+
+    fillRequired();
+    choose($('#fc-requester'), JOANA.id);
+    await save();
+    expect(created()[0].requesterId).toBe(JOANA.id);
+  });
+
+  it('não aparece na escolha do responsável (não tem acesso ao sistema)', async () => {
+    await openModal();
+    click($('#mc-pick-resp'));
+    expect($$('.tc-resp-user').map(el => el.dataset.id)).not.toContain(JOANA.id);
+  });
+});
+

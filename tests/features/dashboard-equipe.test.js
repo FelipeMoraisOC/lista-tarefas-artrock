@@ -186,6 +186,16 @@ describe('Dashboard Equipe — filtro de cada gráfico', () => {
     expect(document.activeElement).toBe(btn);
   });
 
+  it('solicitante externo não aparece em "Pessoas" (só responsáveis do sistema)', async () => {
+    seedWorld({ tasks: TASKS(), users: [...Object.values(USERS), { id: 'ext-joana', name: 'Joana Cliente', initials: 'JC', external: true }] });
+    signInAs(admin);
+    main = mountAppShell();
+    await initTeamDashboard(main);
+    const panel = openFilters('setor');
+    expect(box(panel, 'users', 'ext-joana')).toBeNull();
+    expect(box(panel, 'users', USERS.sales.id)).not.toBeNull();
+  });
+
   it('o filtro aplicado num gráfico muda só aquele gráfico', async () => {
     await open();
     const panel = openFilters('setor');

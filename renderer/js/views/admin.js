@@ -501,7 +501,8 @@ export async function initAdmin(container) {
   }
 
   function updateClearButton() {
-    const active = search.trim() || typeFilter || sectorFilter || usageFilter;
+    // Só os filtros visíveis na aba (o de tipo fica escondido em Tipos de Atividade)
+    const active = search.trim() || (tab === 'cats' && typeFilter) || sectorFilter || usageFilter;
     document.getElementById('adm-clear').classList.toggle('hidden', !active);
   }
 
@@ -569,11 +570,15 @@ export async function initAdmin(container) {
     <div id="adm-body"></div>
   `;
 
-  // Troca de aba
+  // Troca de aba: setor, uso e tipo continuam valendo (o de tipo fica guardado
+  // para a aba Categorias); só a busca por nome recomeça
   container.querySelectorAll('.status-tab').forEach(t => {
     t.addEventListener('click', () => {
       tab = t.dataset.tab;
-      clearFilters();
+      search = '';
+      document.getElementById('search-input').value = '';
+      renderChrome();
+      renderBody();
     });
   });
 

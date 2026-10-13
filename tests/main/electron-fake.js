@@ -21,13 +21,18 @@ export function mockModule(name, exports) {
 export function loadFresh(file) {
   const path = requireCjs.resolve(`${ROOT}${file}`);
   delete requireCjs.cache[path];
-  if (file !== 'updater.js') delete requireCjs.cache[requireCjs.resolve(`${ROOT}updater.js`)];
+  for (const dep of ['updater.js', 'links.js']) {
+    if (file !== dep) delete requireCjs.cache[requireCjs.resolve(`${ROOT}${dep}`)];
+  }
   return requireCjs(path);
 }
 
 export function createElectronFake({ isPackaged = false } = {}) {
   const ipcMain = new EventEmitter();
-  const ipcRenderer = Object.assign(new EventEmitter(), { send: vi.fn() });
+  ipcMain.handlers = new Map();
+  ipcMain.handle = vi.fn((channel, fn) => ipcMain.handlers.set(channel, fn));
+  const ipcRenderer = Object.assign(new EventEmitter(), { send: vi.fn(), invoke: vi.fn(() => Promise.resolve()) });
+  const shell = { openExternal: vi.fn(() => Promise.resolve()) };
   const contextBridge = { exposeInMainWorld: vi.fn() };
 
   class WebContents extends EventEmitter {
@@ -36,7 +41,11 @@ export function createElectronFake({ isPackaged = false } = {}) {
       this.send = vi.fn();
       this.crashed = false;
       this.openDevTools = vi.fn();
+      this.url = '';
+      this.openHandler = null;
+      this.setWindowOpenHandler = vi.fn(fn => { this.openHandler = fn; });
     }
+    getURL() { return this.url; }
     isCrashed() { return this.crashed; }
   }
 
@@ -77,5 +86,5 @@ export function createElectronFake({ isPackaged = false } = {}) {
 
   const dialog = { showMessageBox: vi.fn(() => Promise.resolve({ response: 1 })) };
 
-  return { app, BrowserWindow, ipcMain, ipcRenderer, contextBridge, dialog };
+  return { app, BrowserWindow, ipcMain, ipcRenderer, contextBridge, dialog, shell };
 }

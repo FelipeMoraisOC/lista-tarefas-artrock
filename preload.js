@@ -18,3 +18,13 @@ contextBridge.exposeInMainWorld('appLifecycle', {
     });
   },
 });
+
+// Links externos: a tela pede confirmação e então pede ao processo principal
+// para abrir no navegador (nada do Node é exposto, só estes três pedidos).
+contextBridge.exposeInMainWorld('appLinks', {
+  listBrowsers: () => ipcRenderer.invoke('links:list-browsers'),
+  open: (url, browserId) => ipcRenderer.invoke('links:open', { url, browserId }),
+  onOpenRequest(callback) {
+    ipcRenderer.on('link:open-request', (_event, url) => callback(url));
+  },
+});

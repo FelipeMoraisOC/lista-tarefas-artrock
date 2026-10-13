@@ -93,18 +93,33 @@ function tasksChanged() {
   window.dispatchEvent(new Event('tasks-changed'));
 }
 
-export async function createTask(data) {
-  const id = newId(data.type === 'subtask' ? 'sub' : 'task');
-  const now = new Date().toISOString();   // mesmo instante: tarefa nova não tem "última atualização"
-  const task = {
+function newTask(data, now) {
+  return {
     ...data,
-    id,
-    createdAt: now,
+    id: newId(data.type === 'subtask' ? 'sub' : 'task'),
+    createdAt: now,                       // mesmo instante: tarefa nova não tem "última atualização"
     updatedAt: now,
+    statusChangedAt: now,                 // quando entrou no status atual (ordem do Kanban)
   };
-  await setDoc(doc(db, 'tasks', id), task);
+}
+
+export async function createTask(data) {
+  const task = newTask(data, new Date().toISOString());
+  await setDoc(doc(db, 'tasks', task.id), task);
   tasksChanged();
   return task;
+}
+
+// Várias tarefas num lote só (tarefa delegada a várias pessoas): ou todas
+// são criadas, ou nenhuma.
+export async function createTasks(list) {
+  const now = new Date().toISOString();
+  const tasks = list.map(data => newTask(data, now));
+  const batch = writeBatch(db);
+  tasks.forEach(t => batch.set(doc(db, 'tasks', t.id), t));
+  await batch.commit();
+  tasksChanged();
+  return tasks;
 }
 
 export async function updateTask(id, updates) {
@@ -112,7 +127,12 @@ export async function updateTask(id, updates) {
   const snap = await getDoc(docRef);
   if (!snap.exists()) throw new Error(`Tarefa ${id} não encontrada.`);
 
-  const merged = { ...updates, updatedAt: new Date().toISOString() };
+  // `statusChangedAt` é do store: muda só quando o status muda de fato
+  // (uma cópia antiga da tarefa, como a do detalhe, nunca o sobrescreve)
+  const { statusChangedAt: _ignored, ...fields } = updates;
+  const now = new Date().toISOString();
+  const merged = { ...fields, updatedAt: now };
+  if ('status' in fields && fields.status !== snap.data().status) merged.statusChangedAt = now;
   await updateDoc(docRef, merged);
   tasksChanged();
   return { ...snap.data(), ...merged, id };
@@ -173,6 +193,91 @@ export async function updateUser(uid, updates) {
   return { ...snap.data(), ...merged, id: uid };
 }
 
+// ── Solicitantes externos ─────────────────────────────────
+// Pessoas sem acesso ao sistema (sem email, UID, cargo nem setor) que podem
+// ser solicitantes de tarefas. Ficam em `users` com `external: true` e id
+// próprio ("ext-…"). Nunca são responsáveis (não conseguem entrar no app).
+
+export const isExternalUser = u => !!u?.external;
+export const systemUsers    = users => users.filter(u => !isExternalUser(u));
+
+function externalFields({ name, initials }) {
+  const nm = String(name ?? '').trim();
+  const ini = String(initials ?? '').trim().toUpperCase();
+  if (!nm) throw new Error('Informe o nome.');
+  if (!ini) throw new Error('Iniciais são obrigatórias.');
+  return { name: nm, initials: ini };
+}
+
+export async function createExternalUser(data) {
+  const fields = externalFields(data);
+  const id = newId('ext');
+  const user = { id, ...fields, external: true };
+  await setDoc(doc(db, 'users', id), user);
+  bust('users');
+  return user;
+}
+
+export async function updateExternalUser(id, data) {
+  const fields = externalFields(data);
+  await updateDoc(doc(db, 'users', id), fields);
+  bust('users');
+}
+
+// Vira usuário do sistema: o documento passa a ter o UID do Firebase como id
+// (é assim que o login encontra o perfil). Num lote só: cria o usuário, troca
+// o id antigo nas tarefas e apaga o cadastro externo — se falhar, nada muda.
+const BATCH_LIMIT = 450;   // o Firestore aceita até 500 operações por lote
+
+export async function promoteExternalUser(extId, { uid, email, name, initials, role, sectorIds }) {
+  if (!uid?.trim()) throw new Error('UID é obrigatório.');
+  if (!email?.trim()) throw new Error('Email é obrigatório.');
+  if (!initials?.trim()) throw new Error('Iniciais são obrigatórias.');
+
+  const ext = await getDoc(doc(db, 'users', extId));
+  if (!ext.exists() || !ext.data().external) throw new Error(`O cadastro ${extId} não é um solicitante externo.`);
+  const id = uid.trim();
+  if ((await getDoc(doc(db, 'users', id))).exists()) throw new Error(`Já existe um usuário com UID "${id}".`);
+
+  const user = {
+    id,
+    email: email.trim(),
+    name: (name || '').trim() || ext.data().name,
+    initials: initials.trim().toUpperCase(),
+    role: (role || '').trim() || 'Colaborador',
+    sectorIds: sectorIds?.length ? sectorIds : ['ALL'],
+  };
+
+  // Tarefas que apontam para o cadastro externo
+  const updates = new Map();   // taskId → { ref, fields }
+  for (const field of ['requesterId', 'responsibleId', 'createdById']) {
+    const snap = await getDocs(query(collection(db, 'tasks'), where(field, '==', extId)));
+    snap.forEach(d => {
+      const cur = updates.get(d.id) ?? { ref: d.ref, fields: {} };
+      cur.fields[field] = id;
+      updates.set(d.id, cur);
+    });
+  }
+
+  // Muitas tarefas: as primeiras vão em lotes à parte; o último lote cria o
+  // usuário e apaga o externo (repetir depois de uma falha continua de onde parou).
+  const items = [...updates.values()];
+  while (items.length > BATCH_LIMIT) {
+    const batch = writeBatch(db);
+    items.splice(0, BATCH_LIMIT).forEach(({ ref, fields }) => batch.update(ref, fields));
+    await batch.commit();
+  }
+  const batch = writeBatch(db);
+  items.forEach(({ ref, fields }) => batch.update(ref, fields));
+  batch.set(doc(db, 'users', id), user);
+  batch.delete(doc(db, 'users', extId));
+  await batch.commit();
+
+  bust('users');
+  tasksChanged();
+  return { user, movedTasks: updates.size };
+}
+
 // ── Dashboard Equipe — preferências na conta ──────────────
 // Ficam no próprio usuário (users/{uid}.teamDashboard): acompanham o admin em
 // qualquer computador. As regras do Firestore já deixam o Admin editar `users`.
@@ -212,6 +317,38 @@ export async function getRestrictedSectorIds() {
 // Admin ou Gestão: acesso total às tarefas.
 export async function isManager(user) {
   return !!user?.sectorIds?.some(s => MANAGER_SECTOR_IDS.includes(s));
+}
+
+// ── Tarefa delegada: tipos e categorias pelos setores de quem recebe ──
+// Nunca oferece os de Admin e Gestão; os marcados "TODOS" sempre aparecem.
+
+const isManagerSector = s => MANAGER_SECTOR_IDS.includes(s);
+
+// Setores das pessoas escolhidas (ou todos, com `showAll`), na ordem de `sectors`.
+export function delegationSectorIds(people, sectors, showAll = false) {
+  const own = new Set(people.flatMap(p => p?.sectorIds ?? []));
+  return sectors
+    .map(s => s.id)
+    .filter(id => id !== 'ALL' && !isManagerSector(id) && (showAll || own.has(id)));
+}
+
+const inSectors = (item, sectorIds) =>
+  item.sectorIds.includes('ALL') || item.sectorIds.some(s => !isManagerSector(s) && sectorIds.includes(s));
+
+export const typesForSectors = (types, sectorIds) => types.filter(t => inSectors(t, sectorIds));
+
+export function catsForTypeAndSectors(categories, activityTypeId, sectorIds) {
+  if (!activityTypeId) return [];
+  return categories.filter(c => c.activityTypeId === activityTypeId && inSectors(c, sectorIds));
+}
+
+// Nome dos setores de um tipo/categoria (sem Admin e Gestão), para mostrar ao lado.
+export function sectorLabel(item, sectors) {
+  if (item.sectorIds.includes('ALL')) return 'Todos os setores';
+  return sectors
+    .filter(s => item.sectorIds.includes(s.id) && !isManagerSector(s.id))
+    .map(s => s.name)
+    .join(', ');
 }
 
 // Setor da tarefa. Tarefas criadas fora do Backlog não têm `sectorId`:

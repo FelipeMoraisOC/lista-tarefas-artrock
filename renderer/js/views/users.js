@@ -1,8 +1,8 @@
 // ── Gerenciar Usuários (Admin) ────────────────────────────
 
 import {
-  getUsers, getSectors, getCurrentUser, isAdmin,
-  createUser, updateUser,
+  getUsers, getSectors, getCurrentUser, getTasks, isAdmin,
+  createUser, updateUser, createExternalUser, updateExternalUser, promoteExternalUser, isExternalUser,
 } from '../store.js';
 import { renderAccessDenied } from './admin.js';
 import { openShell, closeModal, esc, icon } from './modals.js';
@@ -53,16 +53,28 @@ function readSectors() {
   return [...document.querySelectorAll('#uf-sectors input:checked')].map(cb => cb.value);
 }
 
-// ── Formulário: Novo Usuário ─────────────────────────────
+// ── Formulário: Novo Usuário / Solicitante externo ───────
+//
+// Dois tipos de cadastro:
+// - usuário do sistema: entra no app (UID do Firebase, email, cargo, setores);
+// - solicitante externo: só nome e iniciais; pode ser solicitante de tarefas.
+// Um externo pode virar usuário do sistema ao ser editado (promoteExternalUser).
 
-function openUserForm({ model, sectors, onDone }) {
-  const isEdit = !!model;
+function openUserForm({ model, sectors, linkedTasks = 0, onDone }) {
+  const isEdit   = !!model;
+  const external = isExternalUser(model);
+  const canPickKind = !isEdit || external;   // usuário do sistema não volta a ser externo
+  const startKind = external ? 'external' : 'system';
+  const title = !isEdit ? 'Novo Usuário' : external ? 'Editar Solicitante Externo' : 'Editar Usuário';
+  const tasksText = linkedTasks === 0 ? 'Nenhuma tarefa precisa ser atualizada.'
+    : linkedTasks === 1 ? 'A 1 tarefa ligada a ele é atualizada.'
+    : `As ${linkedTasks} tarefas ligadas a ele são atualizadas.`;
 
   openShell(`
     <div class="tc-topbar">
       <div class="tc-topbar-left">
         <span class="tc-section-icon">${icon('plus', 20)}</span>
-        <span class="tc-section-title" id="uf-title">${isEdit ? 'Editar Usuário' : 'Novo Usuário'}</span>
+        <span class="tc-section-title" id="uf-title">${title}</span>
       </div>
       <div class="tc-topbar-right">
         <button class="tc-icon-btn" id="uf-close" title="Fechar" aria-label="Fechar">✕</button>
@@ -71,23 +83,23 @@ function openUserForm({ model, sectors, onDone }) {
 
     <div class="tc-body tc-body-single">
       <div class="tc-main">
-        <div class="tc-field adm-form-field">
-          <label class="tc-meta-label req" for="uf-uid">UID (Firebase Auth)</label>
-          <input type="text" class="tc-input" id="uf-uid" autocomplete="off" aria-required="true" aria-describedby="uf-uid-hint"
-            placeholder="Ex: abc123XYZ..." value="${esc(model?.id ?? '')}"
-            ${isEdit ? 'disabled style="opacity:.6;cursor:not-allowed"' : ''} />
-          <div class="tc-hint" id="uf-uid-hint">O UID do usuário no Firebase Authentication.</div>
-        </div>
-
-        <div class="tc-field adm-form-field">
-          <label class="tc-meta-label req" for="uf-email">Email</label>
-          <input type="email" class="tc-input" id="uf-email" autocomplete="off" aria-required="true"
-            placeholder="usuario@empresa.com" value="${esc(model?.email ?? '')}" />
-        </div>
+        ${canPickKind ? `
+        <fieldset class="adm-form-field uf-kind">
+          <legend class="tc-meta-label">Tipo de cadastro</legend>
+          <label class="uf-kind-option">
+            <input type="radio" name="uf-kind" id="uf-kind-system" value="system" ${startKind === 'system' ? 'checked' : ''} />
+            <span><strong>Usuário do sistema</strong><span class="tc-hint">Entra no aplicativo com email e senha.</span></span>
+          </label>
+          <label class="uf-kind-option">
+            <input type="radio" name="uf-kind" id="uf-kind-external" value="external" ${startKind === 'external' ? 'checked' : ''} />
+            <span><strong>Solicitante externo</strong><span class="tc-hint">Sem acesso ao sistema; pode ser solicitante de tarefas.</span></span>
+          </label>
+          ${external ? `<div class="tc-hint uf-promote-hint" id="uf-promote-hint">Ao salvar como usuário do sistema, este cadastro passa a usar o UID do Firebase. ${tasksText} Crie antes o acesso no Firebase Authentication.</div>` : ''}
+        </fieldset>` : ''}
 
         <div class="tc-details-grid" style="margin-bottom:18px">
           <div class="tc-field adm-form-field">
-            <label class="tc-meta-label" for="uf-name">Nome</label>
+            <label class="tc-meta-label" id="uf-name-label" for="uf-name">Nome</label>
             <input type="text" class="tc-input" id="uf-name" autocomplete="off"
               placeholder="Ex: João Silva" value="${esc(model?.name ?? '')}" />
           </div>
@@ -99,55 +111,95 @@ function openUserForm({ model, sectors, onDone }) {
           </div>
         </div>
 
-        <div class="tc-field adm-form-field">
-          <label class="tc-meta-label" for="uf-role">Cargo / Função</label>
-          <input type="text" class="tc-input" id="uf-role" autocomplete="off"
-            placeholder="Ex: Desenvolvedor" value="${esc(model?.role ?? '')}" />
-        </div>
+        <div id="uf-system-fields">
+          <div class="tc-field adm-form-field">
+            <label class="tc-meta-label req" for="uf-uid">UID (Firebase Auth)</label>
+            <input type="text" class="tc-input" id="uf-uid" autocomplete="off" aria-required="true" aria-describedby="uf-uid-hint"
+              placeholder="Ex: abc123XYZ..." value="${isEdit && !external ? esc(model.id) : ''}"
+              ${isEdit && !external ? 'disabled style="opacity:.6;cursor:not-allowed"' : ''} />
+            <div class="tc-hint" id="uf-uid-hint">O UID do usuário no Firebase Authentication.</div>
+          </div>
 
-        <div class="adm-form-field">
-          <div class="tc-meta-label req" id="af-sectors-label">Setores</div>
-          ${sectorPicker(sectors, model?.sectorIds ?? ['ALL'])}
-          <div class="tc-hint">Define quais setores o usuário pertence.</div>
+          <div class="tc-field adm-form-field">
+            <label class="tc-meta-label req" for="uf-email">Email</label>
+            <input type="email" class="tc-input" id="uf-email" autocomplete="off" aria-required="true"
+              placeholder="usuario@empresa.com" value="${esc(model?.email ?? '')}" />
+          </div>
+
+          <div class="tc-field adm-form-field">
+            <label class="tc-meta-label" for="uf-role">Cargo / Função</label>
+            <input type="text" class="tc-input" id="uf-role" autocomplete="off"
+              placeholder="Ex: Desenvolvedor" value="${esc(model?.role ?? '')}" />
+          </div>
+
+          <div class="adm-form-field">
+            <div class="tc-meta-label req" id="af-sectors-label">Setores</div>
+            ${sectorPicker(sectors, external ? [] : (model?.sectorIds ?? ['ALL']))}
+            <div class="tc-hint">Define quais setores o usuário pertence.</div>
+          </div>
         </div>
       </div>
     </div>
 
     <div class="tc-footer">
       <button class="tc-btn" id="uf-cancel">Cancelar</button>
-      <button class="tc-btn tc-btn-primary" id="uf-save">${icon('save', 15)} ${isEdit ? 'Salvar' : 'Criar Usuário'}</button>
+      <button class="tc-btn tc-btn-primary" id="uf-save">${icon('save', 15)} ${isEdit ? 'Salvar' : 'Criar'}</button>
     </div>
   `, 'tc-create', { labelledBy: 'uf-title' });
 
   bindSectorPicker();
 
-  const firstInput = document.getElementById(isEdit ? 'uf-email' : 'uf-uid');
-  firstInput.focus();
+  const $ = id => document.getElementById(id);
+  const kind = () => (canPickKind ? document.querySelector('input[name="uf-kind"]:checked').value : 'system');
 
-  document.getElementById('uf-close').onclick = closeModal;
-  document.getElementById('uf-cancel').onclick = closeModal;
+  // Externo: só nome (obrigatório) e iniciais
+  function applyKind() {
+    const ext = kind() === 'external';
+    $('uf-system-fields').hidden = ext;
+    $('uf-name-label').classList.toggle('req', ext);
+    $('uf-name').setAttribute('aria-required', String(ext));
+    if ($('uf-promote-hint')) $('uf-promote-hint').hidden = ext;
+  }
+  document.querySelectorAll('input[name="uf-kind"]').forEach(r => r.addEventListener('change', applyKind));
+  applyKind();
 
-  document.getElementById('uf-save').onclick = async () => {
-    const btn = document.getElementById('uf-save');
-    const uid = document.getElementById('uf-uid').value.trim();
-    const email = document.getElementById('uf-email').value.trim();
-    const name = document.getElementById('uf-name').value.trim();
-    const initials = document.getElementById('uf-initials').value.trim();
-    const role = document.getElementById('uf-role').value.trim();
+  (canPickKind && !isEdit ? $('uf-kind-system') : $('uf-name')).focus();
+
+  $('uf-close').onclick = closeModal;
+  $('uf-cancel').onclick = closeModal;
+
+  $('uf-save').onclick = async () => {
+    const btn = $('uf-save');
+    const uid = $('uf-uid').value.trim();
+    const email = $('uf-email').value.trim();
+    const name = $('uf-name').value.trim();
+    const initials = $('uf-initials').value.trim();
+    const role = $('uf-role').value.trim();
     const sectorIds = readSectors();
 
     btn.disabled = true;
     try {
-      if (isEdit) {
+      let message;
+      if (kind() === 'external') {
+        if (isEdit) await updateExternalUser(model.id, { name, initials });
+        else await createExternalUser({ name, initials });
+        message = isEdit ? 'Solicitante externo atualizado!' : 'Solicitante externo criado!';
+      } else if (external) {
+        const { user, movedTasks } = await promoteExternalUser(model.id, { uid, email, name, initials, role, sectorIds });
+        message = `${esc(user.name)} agora é usuário do sistema.` +
+          (movedTasks ? ` ${movedTasks} tarefa${movedTasks === 1 ? '' : 's'} atualizada${movedTasks === 1 ? '' : 's'}.` : '');
+      } else if (isEdit) {
         await updateUser(model.id, { email, name: name || email, initials: initials.toUpperCase(), role: role || 'Colaborador', sectorIds });
+        message = 'Usuário atualizado!';
       } else {
         await createUser({ uid, email, name, initials, role, sectorIds });
+        message = 'Usuário criado!';
       }
       closeModal();
-      showToast(isEdit ? 'Usuário atualizado!' : 'Usuário criado!', 'success');
+      showToast(message, 'success');
       await onDone();
     } catch (err) {
-      showToast(err.message, 'error');
+      showToast(esc(err.message), 'error');
       btn.disabled = false;
     }
   };
@@ -162,9 +214,10 @@ export async function initUsers(container) {
   let search = '';
   let users = [];
   let sectors = [];
+  let tasks = [];
 
   async function reload() {
-    [users, sectors] = await Promise.all([getUsers(), getSectors()]);
+    [users, sectors, tasks] = await Promise.all([getUsers(), getSectors(), getTasks()]);
   }
 
   function renderTable() {
@@ -188,15 +241,17 @@ export async function initUsers(container) {
         </thead>
         <tbody>
           ${filtered.length ? filtered.map(u => `
-            <tr data-id="${u.id}">
+            <tr data-id="${esc(u.id)}">
               <td><span class="user-avatar-sm">${esc(u.initials ?? '?')}</span></td>
               <td><span class="adm-name">${esc(u.name)}</span></td>
               <td class="text-muted text-small">${esc(u.email ?? '—')}</td>
-              <td class="text-small">${esc(u.role ?? '—')}</td>
+              <td class="text-small">${isExternalUser(u)
+                ? '<span class="badge badge-external" title="Sem acesso ao sistema; pode ser solicitante de tarefas">Solicitante externo</span>'
+                : esc(u.role ?? '—')}</td>
               <td>${sectorBadges(u.sectorIds, sectors)}</td>
               <td class="adm-actions-col">
                 <div class="adm-row-actions">
-                  <button class="btn btn-ghost btn-sm" data-act="edit" data-id="${u.id}" title="Editar">
+                  <button class="btn btn-ghost btn-sm" data-act="edit" data-id="${esc(u.id)}" title="Editar" aria-label="Editar ${esc(u.name)}">
                     ${icon('edit', 14)} Editar
                   </button>
                 </div>
@@ -209,7 +264,12 @@ export async function initUsers(container) {
     body.querySelectorAll('[data-act="edit"]').forEach(btn => {
       btn.addEventListener('click', () => {
         const u = users.find(x => x.id === btn.dataset.id);
-        if (u) openUserForm({ model: u, sectors, onDone: refresh });
+        if (!u) return;
+        // Externo: quantas tarefas serão atualizadas se ele virar usuário do sistema
+        const linkedTasks = isExternalUser(u)
+          ? tasks.filter(t => [t.requesterId, t.responsibleId, t.createdById].includes(u.id)).length
+          : 0;
+        openUserForm({ model: u, sectors, linkedTasks, onDone: refresh });
       });
     });
   }
@@ -244,7 +304,8 @@ export async function initUsers(container) {
     </div>
 
     <div class="adm-hint">
-      Primeiro crie o usuário no Firebase Authentication (email + senha), depois registre-o aqui com o UID gerado.
+      Usuário do sistema: primeiro crie o acesso no Firebase Authentication (email + senha) e registre-o aqui com o UID gerado.
+      Solicitante externo: só nome e iniciais. Pode ser solicitante de tarefas e, depois, virar usuário do sistema pelo Editar.
     </div>
 
     <div id="users-body"></div>

@@ -470,3 +470,23 @@ describe('Detalhe da tarefa — teclado e leitores de tela', () => {
     expect($('#dd-name-view').hasAttribute('role')).toBe(false);
   });
 });
+
+describe('Detalhe da tarefa — solicitante externo', () => {
+  const JOANA = { id: 'ext-joana', name: 'Joana Cliente', initials: 'JC', external: true };
+
+  async function openWithExternal(task) {
+    seedWorld({ tasks: [task], users: [...Object.values(USERS), JOANA] });
+    signInAs(USERS.dev);
+    mountAppShell();
+    await openTaskDetail(task, vi.fn());
+  }
+
+  it('pode ser escolhido como Solicitante, mas não como responsável', async () => {
+    await openWithExternal(makeTask({ requesterId: JOANA.id }));
+    expect($('#dd-req').value).toBe(JOANA.id);
+    expect(text($('#dd-req').selectedOptions[0])).toBe('Joana Cliente (externo)');
+    click($('#dd-resp-container .ss-trigger'));
+    expect($$('#dd-resp-container .ss-option').map(o => o.dataset.value)).not.toContain(JOANA.id);
+  });
+});
+

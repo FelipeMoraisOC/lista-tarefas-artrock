@@ -317,7 +317,7 @@ function filterPanelHtml(def) {
   const fx = esc(f);
   const lists = {
     sectors:    ctx.ref.sectors.map(s => [s.id, s.name]),
-    users:      ctx.ref.users.map(u => [u.id, u.name]),
+    users:      ctx.ref.users.filter(u => !u.external).map(u => [u.id, u.name]),   // responsáveis: só usuários do sistema
     types:      ctx.ref.activityTypes.map(a => [a.id, a.name]),
     categories: ctx.ref.categories.map(c => [c.id, c.name]),
     statuses:   STATUSES.map(s => [s, s]),

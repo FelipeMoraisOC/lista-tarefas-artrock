@@ -25,7 +25,7 @@ export default defineConfig({
     unstubGlobals: true,
     coverage: {
       provider: 'v8',
-      include: ['renderer/js/**/*.js', 'main.js', 'preload.js', 'updater.js'],
+      include: ['renderer/js/**/*.js', 'main.js', 'preload.js', 'updater.js', 'links.js'],
       exclude: ['renderer/js/firebase.js'],
       reporter: ['text-summary', 'html'],
       reportsDirectory: 'coverage',

@@ -71,6 +71,63 @@ describe('Janela principal', () => {
   });
 });
 
+describe('Instalador', () => {
+  it('leva junto todo arquivo do processo principal que o main.js e o preload.js carregam', () => {
+    const files = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).build.files;
+    for (const entry of ['main.js', 'preload.js']) {
+      const src = fs.readFileSync(new URL(`../../${entry}`, import.meta.url), 'utf8');
+      const locals = [...src.matchAll(/require\('\.\/([\w-]+)'\)/g)].map(m => `${m[1]}.js`);
+      for (const file of [entry, ...locals]) expect(files, `${file} fora do instalador`).toContain(file);
+    }
+  });
+});
+
+describe('Links externos nunca abrem dentro do app', () => {
+  const APP_PAGE = 'file:///C:/app/dist-renderer/index.html';
+
+  function navigate(win, url) {
+    const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    win.webContents.emit('will-navigate', event, url);
+    return event;
+  }
+
+  it('nova janela (link com target, Ctrl+clique, botão do meio) é bloqueada e vira pedido de confirmação', async () => {
+    const win = await openMainWindow();
+    expect(win.webContents.openHandler({ url: 'https://artrock.com.br' })).toEqual({ action: 'deny' });
+    expect(win.webContents.send).toHaveBeenCalledWith('link:open-request', 'https://artrock.com.br');
+  });
+
+  it('nova janela com endereço perigoso é bloqueada sem pedido', async () => {
+    const win = await openMainWindow();
+    expect(win.webContents.openHandler({ url: 'file:///C:/Windows' })).toEqual({ action: 'deny' });
+    expect(win.webContents.send).not.toHaveBeenCalledWith('link:open-request', expect.anything());
+  });
+
+  it('navegar para fora da tela do app é impedido e vira pedido de confirmação', async () => {
+    const win = await openMainWindow();
+    win.webContents.url = `${APP_PAGE}#tasks`;
+    expect(navigate(win, 'https://exemplo.com/pagina').defaultPrevented).toBe(true);
+    expect(win.webContents.send).toHaveBeenCalledWith('link:open-request', 'https://exemplo.com/pagina');
+
+    expect(navigate(win, 'file:///C:/outro.html').defaultPrevented).toBe(true);
+    expect(win.webContents.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('recarregar a própria tela do app continua permitido', async () => {
+    const win = await openMainWindow();
+    win.webContents.url = `${APP_PAGE}#settings`;
+    expect(navigate(win, `${APP_PAGE}#dashboard`).defaultPrevented).toBe(false);
+  });
+
+  it('a tela pede a lista de navegadores e a abertura de links ao processo principal', async () => {
+    await openMainWindow();
+    expect([...electron.ipcMain.handlers.keys()]).toEqual(expect.arrayContaining(['links:list-browsers', 'links:open']));
+    const result = await electron.ipcMain.handlers.get('links:open')({}, { url: 'https://artrock.com.br', browserId: '' });
+    expect(result).toEqual({ ok: true, fallback: false });
+    expect(electron.shell.openExternal).toHaveBeenCalledWith('https://artrock.com.br');
+  });
+});
+
 describe('Fechar a janela sem perder o tempo do timer', () => {
   it('segura o fechamento e pede ao app para salvar', async () => {
     const win = await openMainWindow();
@@ -133,6 +190,23 @@ describe('Ponte do preload (appLifecycle)', () => {
     const { name, api } = loadPreload();
     expect(name).toBe('appLifecycle');
     expect(Object.keys(api)).toEqual(['onBeforeClose']);
+  });
+
+  it('links: lista navegadores, abre um link e recebe os pedidos de confirmação do processo principal', async () => {
+    loadFresh('preload.js');
+    const [name, api] = electron.contextBridge.exposeInMainWorld.mock.calls.find(([n]) => n === 'appLinks');
+    expect(name).toBe('appLinks');
+    expect(Object.keys(api)).toEqual(['listBrowsers', 'open', 'onOpenRequest']);
+
+    api.listBrowsers();
+    expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('links:list-browsers');
+    api.open('https://artrock.com.br', 'Brave');
+    expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('links:open', { url: 'https://artrock.com.br', browserId: 'Brave' });
+
+    const cb = vi.fn();
+    api.onOpenRequest(cb);
+    electron.ipcRenderer.emit('link:open-request', {}, 'https://exemplo.com');
+    expect(cb).toHaveBeenCalledWith('https://exemplo.com');
   });
 
   it('ao fechar, espera o app salvar e só então libera a janela', async () => {

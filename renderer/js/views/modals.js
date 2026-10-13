@@ -3,7 +3,8 @@
 import {
   getTasks, getUsers, getCategories, getActivityTypes, getSectors,
   getActivityTypesForUser, getCurrentUser, createTask, updateTask, deleteTask,
-  isManager, canEditTask,
+  isManager, canEditTask, systemUsers, isExternalUser,
+  createTasks, delegationSectorIds, typesForSectors, catsForTypeAndSectors, sectorLabel,
 } from '../store.js';
 import { renderMd } from '../components/markdown.js';
 import { initEditor, destroyAllEditors } from '../components/editor.js';
@@ -123,6 +124,9 @@ function initials(user) {
 function ownSectorClass(item, user) {
   return item.sectorIds.some(s => s !== 'ALL' && user.sectorIds.includes(s)) ? 'class="opt-own-sector"' : '';
 }
+
+// Solicitante pode ser externo (sem acesso ao sistema): o nome vem marcado
+const personLabel = u => (isExternalUser(u) ? `${u.name} (externo)` : u.name);
 
 function catOptions(cats, selId = '') {
   if (!cats.length) return `<option value="">Nenhuma categoria disponível</option>`;
@@ -288,28 +292,47 @@ function openResponsiblePicker(users, currentId, { allowNone = false, opener = n
 // Modo Backlog (`opts.backlog`): escolhe primeiro o setor, que filtra tipo e
 // categoria; a tarefa pode ser criada sem responsável.
 // `opts.sectorId` / `opts.activityTypeId` pré-selecionam os campos.
+// Modo Delegar (`opts.delegate`, Tarefas Delegadas): o primeiro passo escolhe
+// para quem é — uma ou mais pessoas, uma tarefa igual para cada. Tipos e
+// categorias são os dos setores delas (nunca Admin/Gestão), ou de todos os
+// setores com "Mostrar todos os setores".
 export async function openCreateTask(onSave, parentId = null, parentData = null, opts = {}) {
   const [currentUser, users, categories, activityTypes, sectors] = await Promise.all([
     getCurrentUser(), getUsers(), getCategories(), getActivityTypes(), getSectors(),
   ]);
 
-  const backlog = !!opts.backlog;
-  const isSub   = !!parentId;
-  const myAT    = backlog ? [] : await getActivityTypesForUser(currentUser);
+  const backlog  = !!opts.backlog;
+  const isSub    = !!parentId;
+  const delegate = !!opts.delegate && !backlog && !isSub;
+  const myAT     = backlog || delegate ? [] : await getActivityTypesForUser(currentUser);
+  // Duplicar: campos da tarefa original (menos início, conclusão, horas e %)
+  const pre     = opts.prefill ?? null;
+  const preChecklist = (pre?.checklist ?? []).map(i => ({ id: generateId('chk'), text: i.text, done: false }));
 
   let sectorId   = parentData?.sectorId ?? opts.sectorId ?? '';
-  const preAtId  = parentData?.activityTypeId ?? opts.activityTypeId ?? '';
-  const preCatId = parentData?.categoryId ?? '';
+  const preAtId  = parentData?.activityTypeId ?? opts.activityTypeId ?? pre?.activityTypeId ?? '';
+  const preCatId = parentData?.categoryId ?? pre?.categoryId ?? '';
 
   const inSector = (ids, sid) => ids.includes('ALL') || ids.includes(sid);
 
+  // Delegar: quem pode receber (usuários do sistema, menos eu), quem foi
+  // escolhido e os setores que valem para tipo e categoria
+  const delegatable = systemUsers(users)
+    .filter(u => u.id !== currentUser.id)
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  let people = [];
+  let allSectors = false;
+  const scope = () => delegationSectorIds(people.map(id => users.find(u => u.id === id)), sectors, allSectors);
+
   function typesFor(sid) {
+    if (delegate) return typesForSectors(activityTypes, scope());
     if (!backlog) return myAT;
     return sid ? activityTypes.filter(a => inSector(a.sectorIds, sid)) : [];
   }
 
   function catsFor(atId) {
     if (!atId) return [];
+    if (delegate) return catsForTypeAndSectors(categories, atId, scope());
     return categories.filter(c =>
       c.activityTypeId === atId && (backlog
         ? inSector(c.sectorIds, sectorId)
@@ -317,17 +340,58 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
     );
   }
 
-  // Responsáveis possíveis: no Backlog, apenas usuários do setor escolhido
-  const usersFor = sid => backlog && sid ? users.filter(u => inSector(u.sectorIds ?? [], sid)) : users;
+  // Responsáveis possíveis: só usuários do sistema; no Backlog, apenas os do setor escolhido
+  const usersFor = sid => backlog && sid
+    ? systemUsers(users).filter(u => inSector(u.sectorIds ?? [], sid))
+    : systemUsers(users);
 
   const typeOptions = (sid, selId) => backlog && !sid
     ? '<option value="">Selecione o setor primeiro...</option>'
     : `<option value="">Tipo de atividade...</option>
-       ${typesFor(sid).map(a => `<option value="${a.id}" ${ownSectorClass(a, currentUser)} ${a.id === selId ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}`;
+       ${typesFor(sid).map(a => `<option value="${a.id}" ${delegate ? '' : ownSectorClass(a, currentUser)} ${a.id === selId ? 'selected' : ''}>${esc(delegate ? `${a.name} — ${sectorLabel(a, sectors)}` : a.name)}</option>`).join('')}`;
 
   const presetAt = typesFor(sectorId).some(a => a.id === preAtId) || isSub ? preAtId : '';
+  const saveLabel = () => isSub ? 'Criar Sub-tarefa'
+    : delegate && people.length > 1 ? `Criar ${people.length} tarefas` : 'Criar Tarefa';
 
-  openShell(`
+  // Delegar, passo 1: para quem é a tarefa
+  const peopleHtml = `
+    <div class="dl-step" id="dl-step-people">
+      <div class="tc-topbar">
+        <span class="dl-title" id="dl-title">Para quem é a tarefa?</span>
+        <div class="tc-topbar-right">
+          <button class="tc-icon-btn" id="dl-close" title="Fechar" aria-label="Fechar">✕</button>
+        </div>
+      </div>
+      <div class="dl-body">
+        <p class="dl-help">Escolha uma ou mais pessoas. Com várias, cada uma recebe uma tarefa igual.</p>
+        <input type="text" class="tc-resp-search" id="dl-search" placeholder="Filtrar por nome..."
+          autocomplete="off" aria-label="Filtrar pessoas por nome" />
+        <fieldset class="dl-people" aria-labelledby="dl-title">
+          ${delegatable.map(u => {
+            const secs = sectors.filter(s => s.id !== 'ALL' && (u.sectorIds ?? []).includes(s.id)).map(s => s.name).join(', ');
+            const meta = [u.role, secs].filter(Boolean).join(' · ');
+            return `
+            <label class="dl-person" data-name="${esc(u.name.toLowerCase())}">
+              <input type="checkbox" value="${u.id}" />
+              <span class="tc-avatar" aria-hidden="true">${esc(initials(u))}</span>
+              <span class="dl-person-info">
+                <span class="dl-person-name">${esc(u.name)}</span>
+                ${meta ? `<span class="dl-person-meta">${esc(meta)}</span>` : ''}
+              </span>
+            </label>`;
+          }).join('')}
+        </fieldset>
+        <div class="tc-resp-empty" id="dl-empty" ${delegatable.length ? 'hidden' : ''}>Nenhuma pessoa encontrada</div>
+      </div>
+      <div class="tc-footer">
+        <div class="tc-footer-left"><span class="tc-hint" id="dl-count" aria-live="polite">Nenhuma pessoa escolhida</span></div>
+        <button class="tc-btn" id="dl-cancel">Cancelar</button>
+        <button class="tc-btn tc-btn-primary" id="dl-next" disabled>Avançar</button>
+      </div>
+    </div>`;
+
+  const formHtml = `
     <div class="tc-topbar">
       <div class="tc-topbar-left">
         ${backlog ? `
@@ -352,6 +416,10 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
                  ${catsFor(presetAt).map(c => `<option value="${c.id}" ${c.id === preCatId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}`}
           </select>
         </span>
+        ${delegate ? `
+        <label class="tc-all-sectors">
+          <input type="checkbox" id="fc-all-sectors" /> Mostrar todos os setores
+        </label>` : ''}
       </div>
       <div class="tc-topbar-right">
         <button class="tc-icon-btn" id="mc-close" title="Fechar" aria-label="Fechar">✕</button>
@@ -360,6 +428,12 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
 
     <div class="tc-body tc-body-single">
       <div class="tc-main">
+        ${delegate ? `
+          <div class="tc-note" id="dl-note" hidden></div>
+          <div class="tc-note" id="dl-hint" hidden>Nenhum tipo de atividade do setor dessas pessoas. Marque "Mostrar todos os setores" para escolher de outro setor.</div>` : ''}
+        ${pre ? `
+          <div class="tc-note tc-dup-note">Cópia de "${esc(pre.sourceName ?? pre.name)}". Revise e salve para criar.${preChecklist.length
+            ? ` A lista de verificação (${preChecklist.length} ${preChecklist.length === 1 ? 'item' : 'itens'}) vai junto, com os itens desmarcados.` : ''}</div>` : ''}
         ${isSub ? `
           <div class="tc-note">Sub-tarefa: Tipo de Atividade e Categoria herdados da tarefa pai.</div>` : ''}
 
@@ -368,7 +442,8 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
           <div class="tc-field tc-title-field">
             <input type="text" class="tc-title-input" id="fc-name"
               placeholder="${isSub ? 'Nome da sub-tarefa' : 'Nome da tarefa'}"
-              aria-label="${isSub ? 'Nome da sub-tarefa' : 'Nome da tarefa'}" autocomplete="off" />
+              aria-label="${isSub ? 'Nome da sub-tarefa' : 'Nome da tarefa'}" autocomplete="off"
+              value="${esc(pre?.name ?? '')}" />
           </div>
         </div>
 
@@ -381,19 +456,19 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
           </div>
           <div class="tc-meta">
             <label class="tc-meta-label" for="fc-priority">Prioridade</label>
-            <select class="tc-chip-select tc-prio-média" id="fc-priority">
-              ${priorOpts.map(p => `<option value="${p}" ${p === 'Média' ? 'selected' : ''}>${p}</option>`).join('')}
+            <select class="tc-chip-select tc-prio-${slug(pre?.priority ?? 'Média')}" id="fc-priority">
+              ${priorOpts.map(p => `<option value="${p}" ${p === (pre?.priority ?? 'Média') ? 'selected' : ''}>${p}</option>`).join('')}
             </select>
           </div>
           <div class="tc-meta tc-field">
             <label class="tc-meta-label req" for="fc-deadline">Data Entrega</label>
-            <input type="date" class="tc-date" id="fc-deadline" aria-required="true" />
+            <input type="date" class="tc-date" id="fc-deadline" aria-required="true" value="${esc(pre?.deadline ?? '')}" />
           </div>
           <div class="tc-meta">
             <label class="tc-meta-label" for="fc-requester">Solicitante</label>
             <select class="tc-chip-select" id="fc-requester">
               <option value="">Nenhum</option>
-              ${users.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}
+              ${users.map(u => `<option value="${u.id}" ${pre?.requesterId === u.id ? 'selected' : ''}>${esc(personLabel(u))}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -402,7 +477,7 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
           ${sectionHead('desc', 'Descrição', '<span class="tc-hint">suporta Markdown</span>')}
           <div class="tc-section-body">
             <textarea class="tc-textarea" id="fc-desc" rows="5" aria-label="Descrição"
-              placeholder="Adicione uma descrição mais detalhada..."></textarea>
+              placeholder="Adicione uma descrição mais detalhada...">${esc(pre?.description ?? '')}</textarea>
           </div>
         </div>
 
@@ -435,12 +510,18 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
 
     <div class="tc-footer">
       <div class="tc-footer-left">
-        <button class="tc-btn tc-btn-blue" id="mc-pick-resp">${icon('plus', 15)} ${backlog ? 'Sem responsável' : 'Responsável'}</button>
+        ${delegate
+          ? `<button class="tc-btn tc-btn-blue" id="dl-back" title="Alterar para quem é a tarefa">${icon('edit', 15)} <span id="dl-back-names"></span></button>`
+          : `<button class="tc-btn tc-btn-blue" id="mc-pick-resp">${icon('plus', 15)} ${backlog ? 'Sem responsável' : 'Responsável'}</button>`}
       </div>
       <button class="tc-btn" id="mc-cancel">Cancelar</button>
-      <button class="tc-btn tc-btn-primary" id="mc-save">${icon('save', 15)} ${isSub ? 'Criar Sub-tarefa' : 'Criar Tarefa'}</button>
+      <button class="tc-btn tc-btn-primary" id="mc-save">${icon('save', 15)} ${saveLabel()}</button>
     </div>
-  `, 'tc-create', { label: isSub ? 'Nova sub-tarefa' : 'Nova tarefa' });
+  `;
+
+  openShell(delegate ? `${peopleHtml}<div class="dl-step" id="dl-step-form" hidden>${formHtml}</div>` : formHtml, 'tc-create', {
+    label: delegate ? 'Nova tarefa delegada' : isSub ? 'Nova sub-tarefa' : 'Nova tarefa',
+  });
 
   const $ = id => document.getElementById(id);
   const root = $('_modal');
@@ -448,7 +529,7 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
   // ── Events ──
   $('mc-close').onclick  = closeModal;
   $('mc-cancel').onclick = closeModal;
-  $('fc-name').focus();
+  $(delegate ? 'dl-search' : 'fc-name').focus();
 
   let chosenResponsibleId = null;
   const respBtn = $('mc-pick-resp');
@@ -457,16 +538,92 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
     const u = users.find(x => x.id === chosenResponsibleId);
     respBtn.innerHTML = `${icon('plus', 15)} ${u ? esc(u.name) : backlog ? 'Sem responsável' : 'Responsável'}`;
   }
-  respBtn.addEventListener('click', async () => {
-    const picked = await openResponsiblePicker(usersFor(sectorId), chosenResponsibleId, { allowNone: backlog, opener: respBtn });
-    if (picked !== null) setResponsible(picked);
-  });
+  if (!delegate) {
+    respBtn.addEventListener('click', async () => {
+      const picked = await openResponsiblePicker(usersFor(sectorId), chosenResponsibleId, { allowNone: backlog, opener: respBtn });
+      if (picked !== null) setResponsible(picked);
+    });
+    // Duplicar: o responsável da original, se ainda puder ser escolhido aqui
+    if (pre?.responsibleId && usersFor(sectorId).some(u => u.id === pre.responsibleId)) setResponsible(pre.responsibleId);
+  }
 
   // Initialize EasyMDE rich editor for description
   const fcDescEditor = initEditor($('fc-desc'), {
     placeholder: 'Adicione uma descrição mais detalhada...',
     minHeight: 120,
   });
+
+  if (delegate) initDelegateSteps();
+
+  // Delegar: passo 1 (pessoas) ↔ passo 2 (formulário). Os dois ficam no modal,
+  // então voltar para trocar as pessoas não perde o que já foi preenchido.
+  function initDelegateSteps() {
+    const stepPeople = $('dl-step-people');
+    const stepForm   = $('dl-step-form');
+    const boxes = [...stepPeople.querySelectorAll('input[type="checkbox"]')];
+
+    $('dl-close').onclick  = closeModal;
+    $('dl-cancel').onclick = closeModal;
+
+    function onPeopleChange() {
+      people = boxes.filter(b => b.checked).map(b => b.value);
+      const n = people.length;
+      $('dl-count').textContent = !n ? 'Nenhuma pessoa escolhida' : n === 1 ? '1 pessoa escolhida' : `${n} pessoas escolhidas`;
+      $('dl-next').disabled = !n;
+    }
+    boxes.forEach(b => b.addEventListener('change', onPeopleChange));
+
+    $('dl-search').addEventListener('input', e => {
+      const term = e.target.value.toLowerCase().trim();
+      let shown = 0;
+      stepPeople.querySelectorAll('.dl-person').forEach(label => {
+        const match = !term || label.dataset.name.includes(term);
+        label.hidden = !match;
+        if (match) shown++;
+      });
+      $('dl-empty').hidden = shown > 0;
+    });
+
+    $('dl-next').addEventListener('click', () => {
+      if (!people.length) return;
+      stepPeople.hidden = true;
+      stepForm.hidden = false;
+      const names = people.map(id => users.find(u => u.id === id)?.name).filter(Boolean);
+      $('dl-back-names').textContent = `Para: ${names.join(', ')}`;
+      $('mc-save').innerHTML = `${icon('save', 15)} ${saveLabel()}`;
+      const note = $('dl-note');
+      note.hidden = people.length < 2;
+      note.textContent = `Uma tarefa igual será criada para cada pessoa (${people.length} tarefas).`;
+      refreshTypes();
+      fcDescEditor?.codemirror?.refresh();   // o editor nasceu escondido
+      $('fc-name').focus();
+    });
+
+    $('dl-back').addEventListener('click', () => {
+      stepForm.hidden = true;
+      stepPeople.hidden = false;
+      (boxes.find(b => b.checked) ?? $('dl-search')).focus();
+    });
+
+    $('fc-all-sectors').addEventListener('change', e => {
+      allSectors = e.target.checked;
+      refreshTypes();
+    });
+  }
+
+  // Tipos (e categorias) de acordo com as pessoas e "Mostrar todos os setores";
+  // o tipo escolhido continua se ainda estiver disponível.
+  function refreshTypes() {
+    const atSel = $('fc-at');
+    const keepAt  = typesFor().some(a => a.id === atSel.value) ? atSel.value : '';
+    const keepCat = keepAt ? $('fc-cat').value : '';
+    atSel.innerHTML = typeOptions(null, keepAt);
+    const cats = catsFor(keepAt);
+    $('fc-cat').innerHTML = keepAt
+      ? `<option value="">Categoria...</option>${catOptions(cats, cats.some(c => c.id === keepCat) ? keepCat : '')}`
+      : '<option value="">Selecione o tipo primeiro...</option>';
+    $('dl-hint').hidden = allSectors || typesFor().some(a => !a.sectorIds.includes('ALL'));
+  }
 
   // Setor → tipos de atividade (apenas Backlog)
   if (backlog && !isSub) {
@@ -555,7 +712,7 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
     btn.disabled = true; btn.textContent = 'Salvando...';
 
     try {
-      await createTask({
+      const data = {
         type: isSub ? 'subtask' : 'task',
         parentId: parentId ?? null,
         status,
@@ -570,18 +727,22 @@ export async function openCreateTask(onSave, parentId = null, parentData = null,
         endDate:            $('fc-end').value   || null,
         completionPercent:  parseInt($('fc-pct').value) || 0,
         hoursInvested,
-        checklist: [],
+        checklist: preChecklist,
         comments:  [],
         createdById: currentUser.id,
         responsibleId: backlog ? chosenResponsibleId : (chosenResponsibleId || currentUser.id),
         ...(sectorId ? { sectorId } : {}),
-      });
+      };
+      // Delegar: uma tarefa igual para cada pessoa, todas de uma vez
+      if (delegate) await createTasks(people.map(responsibleId => ({ ...data, responsibleId })));
+      else await createTask(data);
       closeModal();
-      showToast(isSub ? 'Sub-tarefa criada!' : 'Tarefa criada!', 'success');
+      showToast(isSub ? 'Sub-tarefa criada!'
+        : delegate && people.length > 1 ? `${people.length} tarefas criadas!` : 'Tarefa criada!', 'success');
       if (onSave) await onSave();
     } catch (err) {
       showToast('Erro: ' + err.message, 'error');
-      btn.disabled = false; btn.innerHTML = `${icon('save', 15)} ${isSub ? 'Criar Sub-tarefa' : 'Criar Tarefa'}`;
+      btn.disabled = false; btn.innerHTML = `${icon('save', 15)} ${saveLabel()}`;
     }
   });
 }
@@ -707,7 +868,7 @@ export async function openTaskDetail(task, onSave) {
             <label class="tc-meta-label" for="dd-req">Solicitante</label>
             <select class="tc-chip-select" id="dd-req">
               <option value="">Nenhum</option>
-              ${users.map(u => `<option value="${u.id}" ${W.requesterId === u.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
+              ${users.map(u => `<option value="${u.id}" ${W.requesterId === u.id ? 'selected' : ''}>${esc(personLabel(u))}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -784,13 +945,17 @@ export async function openTaskDetail(task, onSave) {
           </div>
         </div>
         <!-- Actions -->
-        <div class="tc-section tc-edit-only">
+        <div class="tc-section" id="dd-actions">
               ${sectionHead('warn', 'Ações')}
               <div class="tc-section-body">
-                <div id="dd-delete-action">
+                <div class="tc-action-row">
+                  <button class="tc-btn" id="dd-duplicate" aria-label="Duplicar tarefa"
+                    title="Abre uma nova tarefa com os mesmos dados (sem início, conclusão, horas e %)">${icon('plus', 15)} Duplicar</button>
+                </div>
+                <div id="dd-delete-action" class="tc-edit-only">
                   <button class="tc-btn tc-btn-danger" id="dd-delete">${icon('trash', 15)} Excluir</button>
                 </div>
-                <div id="dd-delete-confirm" class="tc-delete-confirm" style="display:none">
+                <div id="dd-delete-confirm" class="tc-delete-confirm tc-edit-only" style="display:none">
                   <p class="tc-confirm-text">Para excluir <strong>${esc(W.name)}</strong> permanentemente, digite <strong>excluir</strong>.</p>
                   <label class="tc-confirm-label" for="dd-delete-input">Digite "excluir" para confirmar</label>
                   <input class="tc-input tc-confirm-input" id="dd-delete-input" type="text" autocomplete="off" />
@@ -859,7 +1024,7 @@ export async function openTaskDetail(task, onSave) {
   const respSelect = createSearchableSelect({
     options: [
       { value: '', label: 'Sem responsável' },
-      ...users.map(u => ({ value: u.id, label: u.name })),
+      ...systemUsers(users).map(u => ({ value: u.id, label: u.name })),
     ],
     value: responsibleOf(W) ?? '',
     placeholder: 'Sem responsável',
@@ -1257,6 +1422,36 @@ export async function openTaskDetail(task, onSave) {
     root.querySelectorAll('.tc-topbar-left select, .tc-main input, .tc-main select, .tc-main textarea, #dd-check, #dd-resp-container button')
       .forEach(el => { el.disabled = true; });
   }
+
+  // ── Duplicar: abre "Nova tarefa" preenchida; só cria ao salvar ──
+  $('dd-duplicate').addEventListener('click', () => {
+    const unsaved = !readOnly && $('dd-save').style.display === 'inline-flex';   // ver markDirty()
+    if (unsaved) {
+      showToast('Salve as alterações desta tarefa antes de duplicá-la.', 'info');
+      return;
+    }
+    const prefill = {
+      sourceName:     W.name,
+      name:           W.name,
+      description:    W.description ?? '',
+      activityTypeId: W.activityTypeId,
+      categoryId:     W.categoryId,
+      requesterId:    W.requesterId ?? null,
+      responsibleId:  responsibleOf(W) ?? null,
+      deadline:       W.deadline ?? '',
+      priority:       W.priority ?? 'Média',
+      checklist:      W.checklist ?? [],
+    };
+    closeModal();
+    if (isSub) {
+      openCreateTask(onSave, W.parentId,
+        { activityTypeId: W.activityTypeId, categoryId: W.categoryId, sectorId: W.sectorId }, { prefill });
+    } else if (W.sectorId) {
+      openCreateTask(onSave, null, null, { backlog: true, sectorId: W.sectorId, prefill });
+    } else {
+      openCreateTask(onSave, null, null, { prefill });
+    }
+  });
 
   // ── Add subtask ──
   $('dd-add-sub')?.addEventListener('click', () => {

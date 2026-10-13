@@ -107,6 +107,28 @@ describe('CRUD de tarefas', () => {
     expect(__doc('tasks', 't1').name).toBe('Depois');
   });
 
+  it('createTask registra quando o status começou (statusChangedAt = criação)', async () => {
+    const task = await createTask({ type: 'task', name: 'Nova', status: 'Para Fazer', statusChangedAt: '2000-01-01T00:00:00.000Z' });
+    expect(task.statusChangedAt).toBe(task.createdAt);
+    expect(__doc('tasks', task.id).statusChangedAt).toBe(task.createdAt);
+  });
+
+  it('updateTask registra a hora da mudança de status — só quando o status muda', async () => {
+    vi.useFakeTimers({ now: new Date('2026-10-07T12:00:00Z'), toFake: ['Date'] });
+    seedWorld({ tasks: [makeTask({ id: 't1', status: 'Para Fazer', statusChangedAt: '2026-10-01T09:00:00.000Z' })] });
+
+    await updateTask('t1', { name: 'Outro nome', statusChangedAt: '1999-01-01T00:00:00.000Z' });   // cópia velha não manda
+    expect(__doc('tasks', 't1').statusChangedAt).toBe('2026-10-01T09:00:00.000Z');
+
+    await updateTask('t1', { status: 'Para Fazer' });                                              // mesmo status
+    expect(__doc('tasks', 't1').statusChangedAt).toBe('2026-10-01T09:00:00.000Z');
+
+    vi.setSystemTime(new Date('2026-10-07T15:30:00Z'));
+    const updated = await updateTask('t1', { status: 'Em Andamento' });
+    expect(__doc('tasks', 't1').statusChangedAt).toBe('2026-10-07T15:30:00.000Z');
+    expect(updated.statusChangedAt).toBe('2026-10-07T15:30:00.000Z');
+  });
+
   it('updateTask falha com mensagem clara para tarefa inexistente', async () => {
     await expect(updateTask('nao-existe', { name: 'x' })).rejects.toThrow('Tarefa nao-existe não encontrada.');
   });

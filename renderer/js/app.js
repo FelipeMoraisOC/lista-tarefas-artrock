@@ -11,6 +11,7 @@ import { initTeamDashboard } from './views/team-dashboard.js';
 import { openCreateTask } from './views/modals.js';
 import { initTaskTimer, teardownTaskTimer, flushTaskTimer } from './components/task-timer.js';
 import { initSidebarToggle } from './components/sidebar-toggle.js';
+import { initExternalLinks } from './components/external-links.js';
 import { getCurrentUser, isAdmin, bust } from './store.js';
 import { onAuthChange, loginWithEmail, resetPassword } from './auth.js';
 import { showToast } from './utils.js';
@@ -30,13 +31,13 @@ const ROUTES = {
 
 // Mostra os menus de Admin (Administração, Usuários, Dashboard Equipe) apenas para o setor Admin e esconde
 // "Nova Tarefa" nas páginas que não usam o fluxo padrão
-// (o Backlog tem o próprio botão, com escolha de setor).
+// (o Backlog e as Tarefas Delegadas têm o próprio botão).
 function applyAccessUI(admin, page) {
   document.getElementById('nav-admin').classList.toggle('hidden', !admin);
   document.getElementById('nav-users').classList.toggle('hidden', !admin);
   document.getElementById('nav-team').classList.toggle('hidden', !admin);
   document.getElementById('btn-new-task').classList.toggle('hidden',
-    ['admin', 'users', 'backlog', 'settings', 'team'].includes(page));
+    ['admin', 'users', 'backlog', 'settings', 'team', 'delegated'].includes(page));
 }
 
 async function navigate(raw) {
@@ -177,6 +178,7 @@ async function boot() {
   await initUserInfo();
   startTaskTimer();
   initSidebarToggle();
+  initExternalLinks();   // links externos: confirmar e abrir no navegador
 
   // "Nova Tarefa" button
   document.getElementById('btn-new-task').addEventListener('click', () => {
