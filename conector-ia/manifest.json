@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "artrock-tarefas",
   "display_name": "ArtRock Tarefas",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Consulte, crie e atualize as tarefas do ArtRock Tarefas conversando com o Claude.",
   "author": { "name": "ArtRock" },
   "repository": { "type": "git", "url": "https://github.com/FelipeMoraisOC/lista-tarefas-artrock.git" },
@@ -15,7 +15,8 @@
       "args": ["${__dirname}/server/index.cjs"],
       "env": {
         "ARTROCK_EMAIL": "${user_config.email}",
-        "ARTROCK_SENHA": "${user_config.senha}"
+        "ARTROCK_SENHA": "${user_config.senha}",
+        "ARTROCK_OBSIDIAN": "${user_config.pasta_obsidian}"
       }
     }
   },
@@ -25,7 +26,8 @@
     { "name": "ver_tarefa", "description": "Mostra os detalhes de uma tarefa" },
     { "name": "preparar_criacao", "description": "Monta a prévia de novas tarefas, sem gravar" },
     { "name": "preparar_alteracao", "description": "Monta a prévia de uma mudança, sem gravar" },
-    { "name": "gravar", "description": "Grava no app a prévia que você confirmou" }
+    { "name": "gravar", "description": "Grava no app a prévia que você confirmou" },
+    { "name": "espelhar_obsidian", "description": "Traz as tarefas do app para o Obsidian" }
   ],
   "compatibility": {
     "platforms": ["win32", "darwin", "linux"],
@@ -45,6 +47,12 @@
       "description": "A senha do ArtRock Tarefas",
       "sensitive": true,
       "required": true
+    },
+    "pasta_obsidian": {
+      "type": "directory",
+      "title": "Pasta do Obsidian (opcional)",
+      "description": "O cofre (vault) onde as tarefas serão espelhadas. O conector cria a pasta ArtRock Tarefas dentro dele",
+      "required": false
     }
   }
 }

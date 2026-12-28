@@ -11,6 +11,11 @@ import { firebaseConfig } from '../../renderer/js/firebase-config.js';
 import manifest from '../manifest.json';
 import { criarServidor } from './servidor.js';
 import { criarSessao } from './sessao.js';
+import { criarEspelho } from './obsidian.js';
+
+// Campo opcional: vazio, o Claude pode mandar o próprio marcador "${user_config…}"
+const cofre = process.env.ARTROCK_OBSIDIAN?.trim();
+const temCofre = !!cofre && !cofre.startsWith('${');
 
 const app = initializeApp(firebaseConfig);
 const sessao = criarSessao({
@@ -18,6 +23,7 @@ const sessao = criarSessao({
   db: getFirestore(app),
   email: process.env.ARTROCK_EMAIL,
   senha: process.env.ARTROCK_SENHA,
+  espelho: temCofre ? criarEspelho(cofre) : null,
 });
 
 criarServidor(sessao, { version: manifest.version })

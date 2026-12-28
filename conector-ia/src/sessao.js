@@ -14,14 +14,14 @@ const ERROS_LOGIN = {
 };
 
 // Entra só na primeira pergunta; se falhar, a próxima tenta de novo.
-export function criarSessao({ auth, db, email, senha }) {
+export function criarSessao({ auth, db, email, senha, espelho = null }) {
   let servico = null;
 
   async function entrar() {
     if (!email || !senha) throw new ErroDeUso('Preencha o email e a senha do ArtRock Tarefas nas configurações da extensão, no Claude.');
     try {
       const { user } = await signInWithEmailAndPassword(auth, email.trim(), senha);
-      return criarServico({ db, uid: user.uid });
+      return criarServico({ db, uid: user.uid, espelho });
     } catch (err) {
       const texto = ERROS_LOGIN[err.code];
       if (!texto) throw err;

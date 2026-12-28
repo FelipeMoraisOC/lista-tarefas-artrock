@@ -28,9 +28,10 @@ const ehGestao = u => !!u?.sectorIds?.some(s => SETORES_GESTAO.includes(s));
 export class ErroDeUso extends Error {}
 
 /**
- * @param {{ db: object, uid: string }} sessao
+ * @param {{ db: object, uid: string, espelho?: object | null }} sessao
+ *   `espelho`: notas no Obsidian (obsidian.js), se a pessoa escolheu uma pasta
  */
-export function criarServico({ db, uid }) {
+export function criarServico({ db, uid, espelho = null }) {
   let cadastros = null;                // { em, ... }
   const previas = new Map();           // código → { em, tipo, ... }
 
@@ -119,6 +120,21 @@ export function criarServico({ db, uid }) {
     };
   }
 
+  // Tudo o que se mostra de uma tarefa, com nomes no lugar dos ids
+  function ficha(c, t) {
+    return {
+      ...resumo(c, t),
+      descricao: t.description ?? '',
+      inicio: t.startDate ?? null,
+      conclusao: t.endDate ?? null,
+      percentual: t.completionPercent ?? 0,
+      checklist: (t.checklist ?? []).map(i => ({ texto: i.text, feito: !!i.done })),
+      comentarios: (t.comments ?? []).map(k => ({
+        de: c.pessoas.find(p => p.id === k.userId)?.name ?? null, texto: k.text, em: k.createdAt,
+      })),
+    };
+  }
+
   // ── Consultas ─────────────────────────────────────────────
 
   async function verCadastros() {
@@ -197,15 +213,7 @@ export function criarServico({ db, uid }) {
     if (!podeVer(c, t)) throw new ErroDeUso('O seu usuário não tem acesso a esta tarefa.');
     const subs = t.type === 'task' ? await tarefasOnde('parentId', t.id) : [];
     return {
-      ...resumo(c, t),
-      descricao: t.description ?? '',
-      inicio: t.startDate ?? null,
-      conclusao: t.endDate ?? null,
-      percentual: t.completionPercent ?? 0,
-      checklist: (t.checklist ?? []).map(i => ({ texto: i.text, feito: !!i.done })),
-      comentarios: (t.comments ?? []).map(k => ({
-        de: c.pessoas.find(p => p.id === k.userId)?.name ?? null, texto: k.text, em: k.createdAt,
-      })),
+      ...ficha(c, t),
       subtarefas: subs.map(s => resumo(c, s)),
       posso_alterar: podeEditar(c, t, await tarefaPai(t)),
     };
@@ -390,6 +398,39 @@ export function criarServico({ db, uid }) {
     };
   }
 
+  // ── Espelho no Obsidian ───────────────────────────────────
+
+  const paraNota = (c, t, pai) => ({ ...ficha(c, t), mudou_em: t.updatedAt ?? null, tarefa_principal: pai?.name ?? null });
+
+  // O app já foi gravado: uma falha no espelho vira aviso, nunca erro da gravação
+  async function refletir(fichas, acao) {
+    if (!espelho) return {};
+    try {
+      return { obsidian: await espelho.refletir(fichas, acao) };
+    } catch (err) {
+      console.error('[artrock-tarefas] Obsidian', err);
+      return { obsidian: { erro: `A tarefa foi gravada no app, mas o Obsidian não foi atualizado: ${err.message}. Depois de resolver, use espelhar_obsidian.` } };
+    }
+  }
+
+  // Traz as tarefas que já existem: abertas e concluídas há pouco tempo
+  async function espelharTudo({ concluidas_dias = 90 } = {}) {
+    if (!espelho) throw new ErroDeUso('Escolha a pasta do Obsidian nas configurações da extensão, no Claude.');
+    const c = await carregarCadastros();
+    const todas = await ler(collection(db, 'tasks'));
+    const porId = new Map(todas.map(t => [t.id, t]));
+    const corte = somarDias(localDayISO(), -concluidas_dias);
+    const escolhidas = todas
+      .filter(t => podeVer(c, t))
+      .filter(t => t.status !== 'Concluído' || (t.endDate ?? t.updatedAt ?? '').slice(0, 10) >= corte);
+    try {
+      return await espelho.sincronizar(escolhidas.map(t => paraNota(c, t, porId.get(t.parentId))), new Set(porId.keys()));
+    } catch (err) {
+      console.error('[artrock-tarefas] Obsidian', err);
+      throw new ErroDeUso(`Não consegui atualizar o Obsidian: ${err.message}.`);
+    }
+  }
+
   // ── Gravar ────────────────────────────────────────────────
 
   const registro = (text, agora) => ({ id: generateId('cmt'), userId: uid, text, createdAt: agora, isSystem: true });
@@ -408,7 +449,11 @@ export function criarServico({ db, uid }) {
     criadas.forEach(t => lote.set(doc(db, 'tasks', t.id), t));
     await lote.commit();
     const c = await carregarCadastros();
-    return { gravado: true, tarefas: criadas.map(t => resumo(c, t)) };
+    return {
+      gravado: true,
+      tarefas: criadas.map(t => resumo(c, t)),
+      ...await refletir(criadas.map(t => paraNota(c, t)), 'criada'),
+    };
   }
 
   async function gravarAlteracao({ id, nome, versao, campos, mudancas, comentario }) {
@@ -423,7 +468,14 @@ export function criarServico({ db, uid }) {
 
     const final = { ...campos, comments, updatedAt: agora, ...('status' in campos ? { statusChangedAt: agora } : {}) };
     await updateDoc(doc(db, 'tasks', id), final);
-    return { gravado: true, tarefa: resumo(await carregarCadastros(), { ...atual, ...final }) };
+    const c = await carregarCadastros();
+    const nova = { ...atual, ...final };
+    const acao = [...mudancas, ...(comentario ? [`comentário: ${comentario}`] : [])].join('; ');
+    return {
+      gravado: true,
+      tarefa: resumo(c, nova),
+      ...await refletir([paraNota(c, nova, espelho ? await tarefaPai(nova).catch(() => null) : null)], acao),
+    };
   }
 
   async function gravar(codigo) {
@@ -435,5 +487,5 @@ export function criarServico({ db, uid }) {
     return previa.tipo === 'criar' ? gravarCriacao(previa) : gravarAlteracao(previa);
   }
 
-  return { verCadastros, buscar, ver, prepararCriacao, prepararAlteracao, gravar };
+  return { verCadastros, buscar, ver, prepararCriacao, prepararAlteracao, gravar, espelharTudo };
 }

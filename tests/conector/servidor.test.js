@@ -31,10 +31,10 @@ async function conectar({ email = 'ana@artrock.test', senha = 'segredo' } = {}) 
 beforeEach(() => { seedWorld({ tasks: [makeTask({ name: 'Minha' })] }); });
 
 describe('Conector — ferramentas', () => {
-  it('só `gravar` escreve, nenhuma exclui, e o manifesto lista as mesmas', async () => {
+  it('só `gravar` escreve no app (e `espelhar_obsidian`, no computador), nenhuma exclui, e o manifesto lista as mesmas', async () => {
     const { client } = await conectar();
     const { tools } = await client.listTools();
-    expect(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name)).toEqual(['gravar']);
+    expect(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name)).toEqual(['gravar', 'espelhar_obsidian']);
     expect(manifest.tools.map(t => t.name)).toEqual(tools.map(t => t.name));
     expect(client.getInstructions()).toContain('espere o ok');
   });
