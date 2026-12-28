@@ -12,7 +12,7 @@ import { openCreateTask } from './views/modals.js';
 import { initTaskTimer, teardownTaskTimer, flushTaskTimer } from './components/task-timer.js';
 import { initSidebarToggle } from './components/sidebar-toggle.js';
 import { initExternalLinks } from './components/external-links.js';
-import { getCurrentUser, isAdmin, bust } from './store.js';
+import { getCurrentUser, isAdmin, bust, watchTasks } from './store.js';
 import { onAuthChange, loginWithEmail, resetPassword } from './auth.js';
 import { showToast } from './utils.js';
 
@@ -163,8 +163,11 @@ function initLoginScreen() {
 // ── Boot ──────────────────────────────────────────────────
 
 let _booted = false;
+let stopWatching = null;   // atualização ao vivo das tarefas
 
 async function boot() {
+  stopWatching?.();
+  stopWatching = watchTasks();
   if (_booted) {
     // Re-autenticação: limpar cache e re-renderizar
     bust();
@@ -223,6 +226,8 @@ onAuthChange(async firebaseUser => {
     loginSubmit.disabled = false;
     loginSubmit.textContent = 'Entrar';
     _booted = false;
+    stopWatching?.();
+    stopWatching = null;
     teardownTaskTimer();
     bust(); // limpar cache de dados do usuário anterior
   }

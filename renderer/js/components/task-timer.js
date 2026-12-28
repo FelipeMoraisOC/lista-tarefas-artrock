@@ -277,6 +277,17 @@ function pauseAt(until) {
   return name;
 }
 
+// A tarefa ativa foi concluída fora daqui (por um colega ou pela IA) já com o
+// total de horas: vale o que a pessoa informou, não o trecho em aberto do timer.
+function adoptRemoteHours() {
+  const task = st.running ? byId.get(st.activeId) : null;
+  if (task?.status !== 'Concluído') return;
+  const sec = toSec(task.hoursInvested);
+  if (Math.abs(sec - st.savedSec) <= 1) return;   // sem horas novas: o trecho em aberto conta
+  st.baseSec  = st.savedSec = sec;
+  st.segStart = Date.now();
+}
+
 // A tarefa do topo é sempre a que conta tempo enquanto o timer roda.
 function reconcile() {
   if (!st.running) return;
@@ -430,6 +441,7 @@ async function reload() {
   mine.forEach(t => { if (!order.includes(t.id)) order.push(t.id); });   // novas vão para o fim
   tasks = order.map(id => mine.find(t => t.id === id));
 
+  adoptRemoteHours();
   reconcile();
   persist();
   if (drag) staleDom = true;

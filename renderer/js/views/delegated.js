@@ -7,6 +7,7 @@ import { getTasks, getUsers, getCategories, getActivityTypes, getCurrentUser } f
 import { createTaskFilter, applyFilters } from '../components/task-filter.js';
 import { renderTaskCards } from '../components/task-card.js';
 import { setPressed } from '../components/a11y.js';
+import { onTasksSynced } from '../components/live-tasks.js';
 import { openCreateTask, openTaskDetail, icon } from './modals.js';
 
 export async function initDelegated(container) {
@@ -181,6 +182,12 @@ export async function initDelegated(container) {
       }
     });
   }
+
+  // Mudança feita fora daqui: dados novos, filtros mantidos
+  onTasksSynced(container, isDelegated, async () => {
+    delegated = (await getTasks()).filter(isDelegated);
+    renderList();
+  });
 
   renderList();
 }

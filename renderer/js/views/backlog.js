@@ -11,6 +11,7 @@ import {
 import { openCreateTask, openTaskDetail, esc, icon } from './modals.js';
 import { formatDate, isOverdue, responsibleOf } from '../utils.js';
 import { setPressed, keepFocus } from '../components/a11y.js';
+import { onTasksSynced } from '../components/live-tasks.js';
 
 const NO_SECTOR = '__none';
 const ALL_TYPES = '__all';
@@ -305,6 +306,8 @@ export async function initBacklog(container) {
       activityTypeId: selType !== ALL_TYPES ? selType : '',
     });
   });
+
+  onTasksSynced(container, () => true, async () => { await reload(); renderAll(); });
 
   // ── Boot: abre no primeiro setor do usuário ──
   await reload();

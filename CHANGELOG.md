@@ -4,6 +4,19 @@ Histórico de novidades e melhorias do aplicativo.
 
 ---
 
+## [2.1.0] — a publicar
+
+### Novidades
+
+- **Converse com a IA sobre as suas tarefas** — Com o novo conector para o Claude no computador, você pergunta "o que tenho para entregar hoje?" ou "o que a Aline me passou e falta concluir?" e recebe a lista. Também dá para colar um texto com vários pedidos: a IA separa em tarefas, classifica, mostra como vai ficar e só grava depois do seu ok. Ela também muda status, prazo, prioridade e responsável, e escreve comentários. Não exclui tarefas e só faz o que o seu usuário já pode fazer no aplicativo. Cada mudança fica anotada no histórico da tarefa.
+- **Tarefas novas aparecem sozinhas** — Quando um colega ou a IA cria ou muda uma tarefa, ela aparece na tela aberta (Dashboard, Minhas Tarefas, Tarefas Delegadas e Backlog) sem precisar recarregar. A busca e os filtros que você escolheu continuam como estavam.
+
+### Correções
+
+- **Tarefa concluída por outra pessoa com o timer rodando** — Se alguém conclui, informando as horas, a tarefa em que o seu timer está contando, valem as horas informadas. Antes, o timer gravava as dele por cima.
+
+---
+
 ## [2.0.0] — 2026-10-13
 
 ### Novidades

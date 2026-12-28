@@ -95,6 +95,10 @@ npm run test:coverage   # + relatório de cobertura em coverage/index.html
 - Proteção de integridade: itens em uso não podem ser excluídos
 - Setor "TODOS" é exclusivo (desmarca os demais)
 
+### Conector de IA
+- Consultar, criar e atualizar tarefas conversando com o Claude no computador
+- Como instalar e usar: [conector-ia/LEIA-ME.md](conector-ia/LEIA-ME.md)
+
 ### Auto-update
 - Verificação automática ao abrir o app
 - Download silencioso em segundo plano
