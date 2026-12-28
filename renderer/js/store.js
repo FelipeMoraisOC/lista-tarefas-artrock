@@ -6,7 +6,7 @@
 import { db, auth } from './firebase.js';
 import {
   collection, doc, getDocs, getDoc, setDoc, updateDoc, deleteDoc,
-  query, where, writeBatch,
+  query, where, writeBatch, onSnapshot,
 } from 'firebase/firestore';
 import { responsibleOf } from './utils.js';
 
@@ -156,6 +156,59 @@ export async function deleteTask(id) {
 
   await batch.commit();
   tasksChanged();
+}
+
+// ── Tarefas ao vivo ───────────────────────────────────────
+//
+// Mudanças feitas fora deste computador (por colegas ou pela IA) entram direto
+// no cache, sem reler a coleção: cada mudança custa uma leitura por pessoa.
+// Avisa o timer (`tasks-changed`) e a tela aberta (`tasks-synced`, com
+// `detail.changed`: [{ before, after }]).
+
+const LIVE_MARGIN_MS = 10 * 60_000;   // relógios dos computadores podem diferir
+
+export function watchTasks() {
+  const since = new Date(Date.now() - LIVE_MARGIN_MS).toISOString();
+  let first = true;
+
+  return onSnapshot(
+    query(collection(db, 'tasks'), where('updatedAt', '>', since)),
+    snap => {
+      const initial = first;
+      first = false;
+      // As escritas deste computador já atualizam a tela por conta própria
+      const changes = snap.docChanges().filter(c => !c.doc.metadata.hasPendingWrites);
+      if (changes.length) applyRemote(changes, initial);
+    },
+    err => console.error('[store] Atualização ao vivo interrompida', err),
+  );
+}
+
+function applyRemote(changes, initial) {
+  const cached = _cache.tasks;
+  if (!cached) {
+    if (initial) return;               // a primeira leitura já traz estas tarefas
+    bust('tasks');                     // leitura em andamento pode ter vindo sem a mudança
+  }
+
+  const tasks   = [...(cached ?? [])];
+  const changed = [];
+  changes.forEach(({ type, doc: d }) => {
+    const i      = tasks.findIndex(t => t.id === d.id);
+    const before = i < 0 ? null : tasks[i];
+    const after  = type === 'removed' ? null : { ...d.data(), id: d.id };
+    if (cached && !before && !after) return;
+    if (before && after && before.updatedAt === after.updatedAt) return;   // já conhecida
+    if (!after) { if (before) tasks.splice(i, 1); }
+    else if (before) tasks[i] = after;
+    else tasks.push(after);
+    changed.push({ before, after });
+  });
+  if (!changed.length) return;
+
+  if (cached) _cache.tasks = tasks;
+  window.dispatchEvent(new Event('tasks-changed'));
+  window.dispatchEvent(new CustomEvent('tasks-synced', { detail: { changed } }));
 }
 
 // ── User management (admin) ──────────────────────────────

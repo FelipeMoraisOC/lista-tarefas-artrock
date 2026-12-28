@@ -3,6 +3,7 @@
 import { getTasks, getUsers, getCategories, getActivityTypes, getCurrentUser } from '../store.js';
 import { renderPie, renderBar } from '../components/chart.js';
 import { renderTaskCards } from '../components/task-card.js';
+import { onTasksSynced } from '../components/live-tasks.js';
 import { responsibleOf, formatHours } from '../utils.js';
 
 export async function initDashboard(container) {
@@ -111,4 +112,6 @@ export async function initDashboard(container) {
     ...cardCtx,
     emptyHtml: '<div class="task-list-empty">Sem tarefas pendentes com prazo próximo.</div>',
   });
+
+  onTasksSynced(container, t => responsibleOf(t) === currentUser.id, () => initDashboard(container));
 }

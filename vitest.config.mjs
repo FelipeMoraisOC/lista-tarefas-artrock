@@ -14,7 +14,7 @@ export default defineConfig({
     alias: [
       { find: /^firebase\/app$/,       replacement: fake('firebase-app.js') },
       { find: /^firebase\/auth$/,      replacement: fake('firebase-auth.js') },
-      { find: /^firebase\/firestore$/, replacement: fake('firebase-firestore.js') },
+      { find: /^firebase\/firestore(\/lite)?$/, replacement: fake('firebase-firestore.js') },
     ],
   },
   test: {
@@ -25,8 +25,8 @@ export default defineConfig({
     unstubGlobals: true,
     coverage: {
       provider: 'v8',
-      include: ['renderer/js/**/*.js', 'main.js', 'preload.js', 'updater.js', 'links.js'],
-      exclude: ['renderer/js/firebase.js'],
+      include: ['renderer/js/**/*.js', 'main.js', 'preload.js', 'updater.js', 'links.js', 'conector-ia/src/**/*.js'],
+      exclude: ['renderer/js/firebase.js', 'renderer/js/firebase-config.js', 'conector-ia/src/index.js'],
       reporter: ['text-summary', 'html'],
       reportsDirectory: 'coverage',
     },

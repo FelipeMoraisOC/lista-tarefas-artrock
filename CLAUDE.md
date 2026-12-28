@@ -31,6 +31,7 @@ lista-tarefas-artrock/
 ├── preload.js                 # Ponte mínima (contextBridge): window.appLifecycle.onBeforeClose + window.appLinks
 ├── updater.js                 # Auto-update via electron-updater
 ├── links.js                   # Links externos: bloqueia navegação/novas janelas, lista navegadores (registro do Windows), abre o link
+├── conector-ia/               # Conector de IA (servidor MCP) para o Claude do computador — ver LEIA-ME.md dele
 ├── vite.config.js             # Vite config (root: renderer, output: dist-renderer)
 ├── vitest.config.mjs          # Testes: aliases firebase/* → tests/fakes, jsdom, cobertura
 ├── tests/                     # Testes automatizados (ver seção "Testes Automatizados")
@@ -52,6 +53,7 @@ lista-tarefas-artrock/
     └── js/
         ├── app.js             # Router, auth listener, boot, navegação
         ├── auth.js            # Firebase Auth (login, logout, onAuthChange, resetPassword)
+        ├── firebase-config.js # Valores do projeto Firebase (usados pelo app e pelo conector de IA)
         ├── firebase.js        # Firebase init, exports db e auth, offline persistence
         ├── store.js           # Camada de dados: CRUD Firestore, cache, funções admin
         ├── utils.js           # showToast, generateId, formatDate, isOverdue, todayISO, localDayISO
@@ -79,6 +81,7 @@ lista-tarefas-artrock/
             ├── searchable-select.js  # Dropdown com busca
             ├── task-filter.js # Painel de filtros reutilizável
             ├── task-timer.js  # Timer das tarefas em andamento (menu lateral)
+            ├── live-tasks.js  # Tela aberta acompanha tarefas mudadas por colegas ou pela IA
             ├── a11y.js        # Acessibilidade: foco em diálogos (trapTab), setPressed, keepFocus
             └── sidebar-toggle.js # Botão ☰ do menu compacto (zoom alto / janela estreita)
 ```
@@ -151,6 +154,8 @@ checklist [{id, text, done}], comments [{id, userId, text, createdAt, isSystem?}
 14. **Configurações** — Aberta pelo usuário no topo do menu: perfil, timer on/off, parada automática do timer (horário), visualização inicial de Minhas Tarefas (Lista/Kanban), navegador para abrir links, PRESET Dashboard Equipe (admin: 7/14/30 dias), recarregar a aplicação e sair da conta
 15. **Dashboard Equipe (admin)** — Para onde vai o tempo da equipe. Filtro macro de período (últimos N dias ou de–até) com Aplicar/Resetar; indicadores; 6 gráficos padrão (dia×setor, setor, tipo, categoria×dia de um setor, pessoa, ranking de categorias); gráficos personalizados (pizza/barras: criar, editar, duplicar, excluir); presets nomeados; exportar PDF/Excel. Cada gráfico tem filtro próprio (painel suspenso) que só afeta ele; aplicar/resetar o macro troca **só o período** de todos. Estado de trabalho no localStorage (`artrock:team-dash:<uid>`); gráficos personalizados, presets e PRESET padrão na conta (`users/{uid}.teamDashboard`)
 
+16. **Conector de IA** — `conector-ia/`: extensão (.mcpb) do Claude para computador. Consulta (prazo, pessoa, quem passou, status, setor, texto), cria (uma ou várias) e altera (status, prazo, prioridade, responsável, comentário). Entra com o email e a senha do app, então as regras do Firestore valem. Toda escrita tem dois passos: `preparar_*` devolve a prévia com um código e `gravar` grava exatamente aquela prévia. Não exclui. Registra no histórico "… pela IA". Com uma pasta do Obsidian escolhida, cada gravação reflete numa nota (`src/obsidian.js`): achada pelo `tarefa_id`, refaz só o bloco entre as marcas e mantém anotações e propriedades da pessoa; `espelhar_obsidian` traz as que já existem, só a pedido. Falha no Obsidian nunca desfaz nem impede a gravação no app
+
 ---
 
 ## Padrões de Código
@@ -167,6 +172,8 @@ checklist [{id, text, done}], comments [{id, userId, text, createdAt, isSystem?}
 - Editores EasyMDE destruídos via `destroyAllEditors()` ao fechar modais.
 - Offline persistence habilitado via `enableIndexedDbPersistence`.
 - Escritas em tarefas disparam `window` event `tasks-changed` (store.js) — o timer escuta para recarregar.
+- Atualização ao vivo: `watchTasks()` (store.js) escuta só tarefas com `updatedAt` recente e aplica a mudança **no cache, sem reler a coleção** (a cota gratuita é de 50 mil leituras por dia). Dispara `tasks-changed` e `tasks-synced`; as telas usam `onTasksSynced()`. Toda escrita em tarefa precisa gravar `updatedAt`, senão os outros computadores não ficam sabendo.
+- Conector de IA: repete regras que vivem nas telas (campos obrigatórios, horas para concluir, visibilidade do Backlog, setores Admin/Gestão). Ao mudar uma delas no app, mude também `conector-ia/src/tarefas.js`.
 - Timer: `hoursInvested` é a fonte da verdade; gravações sempre com valor **absoluto** (idempotentes). Estado local em `localStorage` (`artrock:timer:<uid>`). Suspensão (5+ min sem batimento) **não** pausa: o trecho continua e só há aviso. Parada automática em `artrock:timer-autostop:<uid>` (`{ enabled, time }`): pausa quando o horário é cruzado entre dois batimentos (`autoStopCrossed`), creditando até o horário; o app fechado continua creditando só até o último batimento. Grava no Firebase só ao pausar, trocar a ativa, concluir, adicionar tempo, salvar/fechar o detalhe, sair e fechar o app.
 - Links externos: nada abre dentro do app. `links.js` (main) nega novas janelas e navegação para fora da tela e manda `link:open-request`; `components/external-links.js` intercepta cliques em `a[href]` (menos `#…`) e pergunta antes de abrir (sobreposição própria, Esc não fecha o modal de baixo). Só `http`, `https` e `mailto`. Navegador escolhido por usuário no localStorage (`artrock:link-browser:<uid>`); some do Windows → abre no padrão e avisa. **Todo arquivo novo do processo principal precisa entrar em `build.files` do package.json** (há teste para isso).
 - Fechar a janela: `main.js` segura o `close`, envia `app:before-close`, o renderer grava o timer e responde `app:close-ready` (limite de 4s).
@@ -182,6 +189,7 @@ checklist [{id, text, done}], comments [{id, userId, text, createdAt, isSystem?}
 | `npm run build` | Build apenas do renderer |
 | `npm run dist` | Build + gera instalador Windows (.exe) |
 | `npm run dist:publish` | Build + publica no GitHub Releases |
+| `npm run conector:build` | Gera o instalador do conector de IA (`release/artrock-tarefas-<versão>.mcpb`) |
 | `npm test` | Roda todos os testes automatizados (Vitest) |
 | `npm run test:watch` | Testes em modo contínuo (ciclo TDD) |
 | `npm run test:coverage` | Testes + cobertura (`coverage/index.html`) |
@@ -210,6 +218,7 @@ tests/
 │   └── dom.js               # mountAppShell (HTML real do index.html), click, typeInto, choose, waitFor…
 ├── unit/                    # funções e componentes isolados (utils, store, auth, card, filtros…)
 ├── features/                # uma suíte por funcionalidade, testando a tela como o usuário usa
+├── conector/                # conector de IA: regras, ferramentas MCP e login
 └── main/                    # processo principal do Electron (main.js, preload.js, updater.js) com electron-fake.js
 ```
 

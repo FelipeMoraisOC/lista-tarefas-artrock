@@ -8,6 +8,7 @@ import { getTasks, getUsers, getCategories, getActivityTypes, getCurrentUser, up
 import { formatDate, responsibleOf, showToast, todayISO } from '../utils.js';
 import { renderTaskCards } from '../components/task-card.js';
 import { setPressed } from '../components/a11y.js';
+import { onTasksSynced } from '../components/live-tasks.js';
 import { timerHoursFor, commitTimerIfActive } from '../components/task-timer.js';
 import { SORTS, sortTasks, nextSort, defaultDir, sortLabel, loadSort, saveSort } from '../task-sort.js';
 import {
@@ -347,6 +348,11 @@ export async function initTasks(container) {
       }
     });
   }
+
+  onTasksSynced(container, t => t.type === 'task' && responsibleOf(t) === currentUser.id, async () => {
+    await reloadMine();
+    render();
+  });
 
   // Search & filter
   document.getElementById('search-input').addEventListener('input', e => {

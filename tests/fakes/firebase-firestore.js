@@ -18,6 +18,7 @@ let failures  = [];          // [{ op, error }]
 let offline   = false;
 let queue     = [];          // resoluções de escritas feitas offline
 let heldReads = null;
+let watchers  = [];          // onSnapshot ativos
 
 export const stats = { getDocs: [], getDoc: 0, writes: [] };
 
@@ -50,6 +51,7 @@ function matches(stored, { field, op, value }) {
   const v = stored[field];
   if (op === '==') return v === value;
   if (op === '!=') return v !== value;
+  if (op === '>') return v > value;
   if (op === 'in') return value.includes(v);
   throw new Error(`Operador não suportado no fake do Firestore: ${op}`);
 }
@@ -59,6 +61,7 @@ function write(op, ref, apply, payload) {
   const err = takeFailure(op);
   if (err) return Promise.reject(err);
   try { apply(); } catch (e) { return Promise.reject(e); }
+  notifyWatchers(true);
   if (!offline) return Promise.resolve();
   return new Promise(resolve => queue.push(resolve));   // confirma quando voltar a conexão
 }
@@ -123,6 +126,36 @@ export function deleteDoc(ref) {
   return write('deleteDoc', ref, () => coll(ref.collection).delete(ref.id));
 }
 
+// Escutas ao vivo: avisa na hora só do que mudou, como o SDK. As escritas feitas
+// por este "computador" chegam com `hasPendingWrites`.
+function selection(ref) {
+  return new Map([...coll(ref.name)].filter(([, d]) => (ref.constraints ?? []).every(c => matches(d, c))));
+}
+
+function emit(w, pending) {
+  const now = selection(w.ref);
+  const changes = [];
+  const change = (type, id, d) => changes.push({
+    type, doc: { ...snapshot(w.ref.name, id, clone(d)), metadata: { hasPendingWrites: pending } },
+  });
+  now.forEach((d, id) => {
+    if (!w.last.has(id)) change('added', id, d);
+    else if (JSON.stringify(w.last.get(id)) !== JSON.stringify(d)) change('modified', id, d);
+  });
+  w.last.forEach((d, id) => { if (!now.has(id)) change('removed', id, d); });
+  w.last = new Map([...now].map(([id, d]) => [id, clone(d)]));
+  if (changes.length || !w.started) { w.started = true; w.next({ docChanges: () => changes }); }
+}
+
+function notifyWatchers(pending) { [...watchers].forEach(w => emit(w, pending)); }
+
+export function onSnapshot(ref, next) {
+  const w = { ref, next, last: new Map(), started: false };
+  watchers.push(w);
+  queueMicrotask(() => { if (watchers.includes(w)) emit(w, false); });
+  return () => { watchers = watchers.filter(x => x !== w); };
+}
+
 export function writeBatch() {
   const ops = [];
   return {
@@ -139,6 +172,7 @@ export function writeBatch() {
         else if (op === 'set') c.set(ref.id, clone(value));
         else c.set(ref.id, applyUpdate(c.get(ref.id), value));
       });
+      notifyWatchers(true);
     },
   };
 }
@@ -151,6 +185,7 @@ export function __reset() {
   offline = false;
   queue = [];
   heldReads = null;
+  watchers = [];
   stats.getDocs = [];
   stats.getDoc = 0;
   stats.writes = [];
@@ -186,6 +221,16 @@ export function __setOffline(value) {
 export function __pendingWrites() {
   return queue.length;
 }
+
+// Mudança feita em outro computador (colega ou IA): `value` null apaga.
+export function __remoteWrite(name, id, value) {
+  const c = coll(name);
+  if (value === null) c.delete(id);
+  else c.set(id, { ...(clone(c.get(id)) ?? {}), ...clone(value), id });
+  notifyWatchers(false);
+}
+
+export function __watcherCount() { return watchers.length; }
 
 // Segura as próximas leituras (getDocs) até chamar a função devolvida.
 export function __holdReads() {
